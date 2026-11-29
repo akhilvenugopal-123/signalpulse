@@ -1,0 +1,6 @@
+# Keep LF line endings on every OS so Prettier and CI agree.
+* text=auto eol=lf
+
+*.ico binary
+*.png binary
+*.jpg binary
