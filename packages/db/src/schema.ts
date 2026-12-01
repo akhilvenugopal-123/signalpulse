@@ -50,8 +50,11 @@ export const campaignStatusEnum = pgEnum("campaign_status", [
   "failed",
 ]);
 
+/** "trust" = a company's security / trust page, where SOC 2 status usually lives. */
 export const sourceKindEnum = pgEnum("source_kind", [
   "homepage",
+  "pricing",
+  "trust",
   "careers",
   "blog",
   "press",
@@ -66,6 +69,8 @@ export const signalTypeEnum = pgEnum("signal_type", [
   "hiring",
   "tech_stack",
   "product",
+  "customer_win",
+  "compliance",
   "expansion",
   "other",
 ]);
@@ -101,7 +106,7 @@ export const companies = pgTable(
   "companies",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    /** Normalized domain, e.g. "kredbridge.example". */
+    /** Normalized domain, e.g. "supportbay.example". */
     domain: text("domain").notNull(),
     name: text("name").notNull(),
     description: text("description"),
