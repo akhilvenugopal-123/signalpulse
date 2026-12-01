@@ -1,0 +1,24 @@
+# Local development services. Start with `pnpm db:up`.
+#
+# Postgres 17 + pgvector matches the hosted database (Neon), so queries,
+# indexes and migrations behave the same locally and in production.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: signalpulse-postgres
+    environment:
+      POSTGRES_USER: signalpulse
+      POSTGRES_PASSWORD: signalpulse
+      POSTGRES_DB: signalpulse
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signalpulse -d signalpulse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

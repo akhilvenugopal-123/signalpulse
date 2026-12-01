@@ -11,6 +11,11 @@
     "build": "turbo run build",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:generate": "pnpm --filter @signalpulse/db db:generate",
+    "db:migrate": "pnpm --filter @signalpulse/db db:migrate",
+    "db:studio": "pnpm --filter @signalpulse/db db:studio",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
