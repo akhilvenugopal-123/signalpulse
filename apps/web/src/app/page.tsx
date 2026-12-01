@@ -2,8 +2,8 @@ import { PROVIDER_IDS } from "@signalpulse/llm";
 
 const WEEK_ONE_STEPS = [
   { label: "Repo skeleton: pnpm, Turborepo, Next.js, CI", done: true },
-  { label: "Database schema (Drizzle + Supabase)", done: false },
-  { label: "Sandbox internet: first 5 fictional companies + answer keys", done: false },
+  { label: "Database schema (Drizzle, Postgres + pgvector)", done: true },
+  { label: "Sandbox internet: first 5 fictional companies + answer keys", done: true },
   { label: "LLM provider layer (Gemini, Ollama)", done: false },
   { label: "MCP research server (sandbox mode)", done: false },
   { label: "One agent researching one company", done: false },
@@ -57,6 +57,13 @@ export default function Home() {
           ))}
         </ol>
       </section>
+
+      <a
+        href="/sandbox"
+        className="self-start rounded-md border border-foreground/15 px-4 py-2 text-sm font-medium hover:bg-foreground/5"
+      >
+        Browse the sandbox internet →
+      </a>
 
       <footer className="font-mono text-xs text-foreground/50">
         Model providers: {PROVIDER_IDS.join(" · ")}
