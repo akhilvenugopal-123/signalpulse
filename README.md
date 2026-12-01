@@ -4,7 +4,7 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: week 1, step 1 (repo skeleton).
+> Status: week 1, step 2 (database schema).
 
 ## Repo layout
 
@@ -12,7 +12,7 @@ for a human to approve it before anything leaves the system.
 apps/
   web/          Next.js app (UI and API routes)
 packages/
-  db/           Drizzle schema and client (step 2)
+  db/           Drizzle schema, migrations and client (Postgres + pgvector)
   llm/          Provider-agnostic LLM layer: Gemini, Ollama (step 4)
 ```
 
@@ -23,6 +23,32 @@ build, so there is no separate package build step.
 
 - Node 24 (see `.nvmrc`)
 - pnpm 12 (`npm install -g pnpm`)
+- Docker Desktop (local Postgres)
+
+## Database
+
+Postgres 17 with pgvector everywhere: Docker locally, Neon when hosted. One database covers
+relational data, vector search (`pgvector`, HNSW), keyword search (generated `tsvector`, GIN),
+graph tables and agent checkpoints.
+
+First-time setup:
+
+```
+cp .env.example .env   # local connection string
+pnpm db:up             # start Postgres in Docker
+pnpm db:migrate        # apply migrations
+```
+
+| Command            | What it does                                   |
+| ------------------ | ---------------------------------------------- |
+| `pnpm db:up`       | Start local Postgres (waits until healthy)     |
+| `pnpm db:down`     | Stop it (data is kept in a Docker volume)      |
+| `pnpm db:generate` | Create a migration from changes in `schema.ts` |
+| `pnpm db:migrate`  | Apply pending migrations to `DATABASE_URL`     |
+| `pnpm db:studio`   | Browse the database in Drizzle Studio          |
+
+Migrations use `DATABASE_URL_UNPOOLED` when set (Neon's direct connection), otherwise
+`DATABASE_URL`.
 
 ## Commands
 

@@ -9,5 +9,6 @@ catalog:
 
 # Packages allowed to run install scripts (moved here from the Next.js template).
 allowBuilds:
+  esbuild: true # used by drizzle-kit to load drizzle.config.ts
   sharp: false
   unrs-resolver: false
