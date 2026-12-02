@@ -1,3 +1,8 @@
+/**
+ * Renders a fake job posting on "Sandbox Jobs", e.g. /sandbox/jobs/sb-security-compliance-lead,
+ * which you reach from a company's careers page. Not a React page: it returns the plain HTML built
+ * by jobResponse in packages/sandbox/src/render.ts.
+ */
 import { jobPostings, jobResponse } from "@signalpulse/sandbox";
 import type { NextRequest } from "next/server";
 

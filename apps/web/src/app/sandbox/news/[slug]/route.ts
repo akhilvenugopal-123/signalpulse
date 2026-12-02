@@ -1,3 +1,8 @@
+/**
+ * Renders a fake news article from "The Sandbox Ledger", e.g. /sandbox/news/supportbay-series-a.
+ * Not a React page: it returns the plain HTML built by newsResponse in
+ * packages/sandbox/src/render.ts.
+ */
 import { newsArticles, newsResponse } from "@signalpulse/sandbox";
 import type { NextRequest } from "next/server";
 

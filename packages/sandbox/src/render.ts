@@ -1,3 +1,9 @@
+/**
+ * Renders the HTML of the whole fake internet: every company page (homepage, pricing, security,
+ * careers, blog, press), news article and job posting, plus their response headers. The route
+ * handlers in apps/web/src/app/sandbox/{sites,news,jobs} only call this file, and the research
+ * agent will fetch the same HTML.
+ */
 import { companies, findCompanyByDomain, findCompanyBySlug } from "./companies";
 import { JOB_BOARD, NEWS_OUTLET, SANDBOX_BASE_PATH, jobPath, sitePath } from "./constants";
 import { findJob, jobsForCompany } from "./jobs";
