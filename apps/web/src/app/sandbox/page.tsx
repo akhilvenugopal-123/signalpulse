@@ -1,3 +1,8 @@
+/**
+ * Renders the sandbox directory at /sandbox, the front door to the fake internet: the demo seller
+ * (Acme Trust) and the rep's request, the table of fictional companies with their answer keys,
+ * the three data API links and the list of news articles.
+ */
 import {
   DEMO_ICP,
   DEMO_SELLER,

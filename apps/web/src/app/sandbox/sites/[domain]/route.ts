@@ -1,3 +1,7 @@
+/**
+ * Renders a fake company's homepage, e.g. /sandbox/sites/supportbay.example. Not a React page:
+ * it returns the plain HTML built by siteResponse in packages/sandbox/src/render.ts.
+ */
 import { companies, siteResponse } from "@signalpulse/sandbox";
 import type { NextRequest } from "next/server";
 

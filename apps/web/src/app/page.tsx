@@ -1,3 +1,7 @@
+/**
+ * Renders the landing page at / (http://localhost:3000): the SignalPulse intro, the "Week 1 build"
+ * checklist, the "Browse the sandbox internet" button and the model providers footer.
+ */
 import { PROVIDER_IDS } from "@signalpulse/llm";
 
 const WEEK_ONE_STEPS = [
