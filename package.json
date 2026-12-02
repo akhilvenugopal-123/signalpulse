@@ -17,6 +17,8 @@
     "db:generate": "pnpm --filter @signalpulse/db db:generate",
     "db:migrate": "pnpm --filter @signalpulse/db db:migrate",
     "db:studio": "pnpm --filter @signalpulse/db db:studio",
+    "llm:models": "pnpm --filter @signalpulse/llm models",
+    "icp:parse": "pnpm --filter @signalpulse/agents parse-icp",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

@@ -8,7 +8,7 @@ const WEEK_ONE_STEPS = [
   { label: "Repo skeleton: pnpm, Turborepo, Next.js, CI", done: true },
   { label: "Database schema (Drizzle, Postgres + pgvector)", done: true },
   { label: "Sandbox internet: first 5 fictional companies + answer keys", done: true },
-  { label: "LLM provider layer (Gemini, Ollama)", done: false },
+  { label: "LLM provider layer (Gemini, Ollama)", done: true },
   { label: "MCP research server (sandbox mode)", done: false },
   { label: "One agent researching one company", done: false },
   { label: "Eval script v0 (precision / recall)", done: false },

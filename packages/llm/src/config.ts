@@ -1,0 +1,73 @@
+import { isProviderId, PROVIDER_IDS, type ModelRole, type ProviderId } from "./types";
+
+/**
+ * Default model per provider and role. Override any of them in .env.
+ *
+ * Gemini: checked against the Gemini API models page on 2026-12-02. Flash-Lite has the most
+ * generous free-tier daily quota, so it does the frequent "fast" work. Run `pnpm llm:models` to
+ * see what your key can use.
+ * Ollama: qwen3:4b (2.5 GB) runs on a 16 GB laptop's CPU and handles JSON and tool calls well.
+ */
+export const DEFAULT_MODELS: Record<ProviderId, Record<ModelRole, string>> = {
+  gemini: { fast: "gemini-3.5-flash-lite", strong: "gemini-3.8-flash" },
+  ollama: { fast: "qwen3:4b", strong: "qwen3:4b" },
+};
+
+export const DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434";
+
+export type LLMConfig =
+  | { provider: "gemini"; apiKey: string; models: Record<ModelRole, string> }
+  | { provider: "ollama"; host: string; models: Record<ModelRole, string> };
+
+type Env = Record<string, string | undefined>;
+
+function value(env: Env, name: string): string | undefined {
+  const raw = env[name]?.trim();
+  return raw ? raw : undefined;
+}
+
+/**
+ * Reads the provider settings from environment variables:
+ *
+ *   LLM_PROVIDER         gemini | ollama. Default: gemini when GEMINI_API_KEY is set, else ollama.
+ *   GEMINI_API_KEY       personal Google AI Studio key
+ *   GEMINI_MODEL_FAST    / GEMINI_MODEL_STRONG
+ *   OLLAMA_HOST          default http://127.0.0.1:11434
+ *   OLLAMA_MODEL_FAST    / OLLAMA_MODEL_STRONG
+ *
+ * `provider` overrides LLM_PROVIDER, e.g. for a --provider flag.
+ */
+export function loadLLMConfig(env: Env = process.env, provider?: ProviderId): LLMConfig {
+  const requested = provider ?? value(env, "LLM_PROVIDER");
+  if (requested !== undefined && !isProviderId(requested)) {
+    throw new Error(`LLM_PROVIDER must be one of ${PROVIDER_IDS.join(", ")}; got "${requested}".`);
+  }
+  const chosen: ProviderId = requested ?? (value(env, "GEMINI_API_KEY") ? "gemini" : "ollama");
+
+  if (chosen === "gemini") {
+    const apiKey = value(env, "GEMINI_API_KEY");
+    if (!apiKey) {
+      throw new Error(
+        "GEMINI_API_KEY is not set. Create a key with your personal Google account at " +
+          "https://aistudio.google.com/apikey and add GEMINI_API_KEY=... to .env at the repo root.",
+      );
+    }
+    return {
+      provider: "gemini",
+      apiKey,
+      models: {
+        fast: value(env, "GEMINI_MODEL_FAST") ?? DEFAULT_MODELS.gemini.fast,
+        strong: value(env, "GEMINI_MODEL_STRONG") ?? DEFAULT_MODELS.gemini.strong,
+      },
+    };
+  }
+
+  return {
+    provider: "ollama",
+    host: value(env, "OLLAMA_HOST") ?? DEFAULT_OLLAMA_HOST,
+    models: {
+      fast: value(env, "OLLAMA_MODEL_FAST") ?? DEFAULT_MODELS.ollama.fast,
+      strong: value(env, "OLLAMA_MODEL_STRONG") ?? DEFAULT_MODELS.ollama.strong,
+    },
+  };
+}

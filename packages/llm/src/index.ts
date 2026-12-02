@@ -1,21 +1,20 @@
 /**
  * Provider-agnostic LLM layer.
  *
- * The rest of the app codes against these types only. Concrete adapters
- * (Gemini free tier for hosting, Ollama for local/offline) arrive in step 4.
+ * The rest of the app codes against LLMProvider and generateObject only. Adapters: Gemini (free
+ * tier, for hosting) and Ollama (local, offline). Both get the same retries, error kinds and
+ * schema-checked structured output.
  */
-
-export const PROVIDER_IDS = ["gemini", "ollama"] as const;
-export type ProviderId = (typeof PROVIDER_IDS)[number];
-
-/** "fast" = router, classifier, judge, workers. "strong" = supervisor, copywriter. */
-export type ModelRole = "fast" | "strong";
-
-export interface LLMConfig {
-  provider: ProviderId;
-  models: Record<ModelRole, string>;
-}
-
-export function isProviderId(value: string): value is ProviderId {
-  return (PROVIDER_IDS as readonly string[]).includes(value);
-}
+export * from "./types";
+export { LLMError, isLLMError, type LLMErrorKind } from "./errors";
+export { DEFAULT_MODELS, DEFAULT_OLLAMA_HOST, loadLLMConfig, type LLMConfig } from "./config";
+export { backoffDelay, withRetry, type RetryOptions } from "./retry";
+export {
+  generateObject,
+  toJsonSchema,
+  type GenerateObjectOptions,
+  type GenerateObjectResult,
+} from "./structured";
+export { createProvider, providerFromEnv, type CreateProviderOptions } from "./create";
+export { createGeminiProvider, type GeminiSettings } from "./providers/gemini";
+export { createOllamaProvider, type OllamaSettings } from "./providers/ollama";
