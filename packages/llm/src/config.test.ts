@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+
+import { DEFAULT_MODELS, DEFAULT_OLLAMA_HOST, loadLLMConfig } from "./config";
+
+describe("loadLLMConfig", () => {
+  it("uses Ollama with defaults when nothing is set", () => {
+    expect(loadLLMConfig({})).toEqual({
+      provider: "ollama",
+      host: DEFAULT_OLLAMA_HOST,
+      models: DEFAULT_MODELS.ollama,
+    });
+  });
+
+  it("uses Gemini when a key is set and no provider is chosen", () => {
+    expect(loadLLMConfig({ GEMINI_API_KEY: "test-key" })).toEqual({
+      provider: "gemini",
+      apiKey: "test-key",
+      models: DEFAULT_MODELS.gemini,
+    });
+  });
+
+  it("lets LLM_PROVIDER, then the explicit argument, pick the provider", () => {
+    const env = { GEMINI_API_KEY: "test-key", LLM_PROVIDER: "ollama" };
+    expect(loadLLMConfig(env).provider).toBe("ollama");
+    expect(loadLLMConfig(env, "gemini").provider).toBe("gemini");
+  });
+
+  it("explains where to get a key when Gemini is chosen without one", () => {
+    expect(() => loadLLMConfig({ LLM_PROVIDER: "gemini" })).toThrow(/aistudio\.google\.com/);
+  });
+
+  it("rejects an unknown provider", () => {
+    expect(() => loadLLMConfig({ LLM_PROVIDER: "openai" })).toThrow(/gemini, ollama/);
+  });
+
+  it("reads model and host overrides, ignoring blank values", () => {
+    const config = loadLLMConfig({
+      LLM_PROVIDER: "ollama",
+      OLLAMA_HOST: "http://gpu-box:11434",
+      OLLAMA_MODEL_FAST: "qwen3:1.7b",
+      OLLAMA_MODEL_STRONG: "  ",
+    });
+    expect(config).toEqual({
+      provider: "ollama",
+      host: "http://gpu-box:11434",
+      models: { fast: "qwen3:1.7b", strong: DEFAULT_MODELS.ollama.strong },
+    });
+  });
+});

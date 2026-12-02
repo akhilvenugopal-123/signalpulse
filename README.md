@@ -4,7 +4,7 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: week 1, step 3 (sandbox internet).
+> Status: week 1, step 4 (LLM provider layer).
 
 ## Repo layout
 
@@ -12,8 +12,9 @@ for a human to approve it before anything leaves the system.
 apps/
   web/          Next.js app (UI and API routes)
 packages/
+  agents/       Agents and LLM tasks (so far: turning a rep's request into an ICP)
   db/           Drizzle schema, migrations and client (Postgres + pgvector)
-  llm/          Provider-agnostic LLM layer: Gemini, Ollama (step 4)
+  llm/          Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
   sandbox/      Fictional internet (company sites, news, job board) + answer keys
 ```
 
@@ -96,6 +97,42 @@ each hiring company once, with its matching roles, total open roles and the term
 The data APIs return leads, not proof: together they surface Tallyverse as a candidate, and only
 its trust center (a page the agent must read) shows it is already certified.
 
+## LLM providers
+
+Everything runs on free models. The app codes against one `LLMProvider` interface
+(`packages/llm`), with two adapters:
+
+| Provider | Use it for                | Setup                                                                                           |
+| -------- | ------------------------- | ----------------------------------------------------------------------------------------------- |
+| Gemini   | Hosting, fast runs        | Free API key from [Google AI Studio](https://aistudio.google.com/apikey), on a personal account |
+| Ollama   | Local, offline, no quotas | Install [Ollama](https://ollama.com), then `ollama pull qwen3:4b` (2.5 GB)                      |
+
+Set `GEMINI_API_KEY` (and optionally `LLM_PROVIDER`, model overrides) in `.env`; see
+`.env.example`. Without a key, everything falls back to Ollama.
+
+What the layer adds on top of the SDKs:
+
+- **Structured output.** `generateObject` turns a zod schema into JSON Schema, has the provider
+  constrain its reply to it, then validates the reply with zod. If validation fails, the model
+  sees its reply plus the exact error and gets one more try.
+- **Retries.** Rate limits and outages are retried with exponential backoff (or the wait Gemini
+  asks for). A bad key, an unknown model or a used-up daily quota fails at once with a clear
+  message.
+- **One error type.** Both adapters throw `LLMError` with a `kind` (`auth`, `rate_limit`,
+  `quota_exhausted`, `model_not_found`, ...), so callers don't depend on either SDK.
+
+The first task built on it is **ICP parsing** (`packages/agents`): the rep's sentence becomes a
+validated ideal customer profile. Relative windows stay relative (`fundedWithinMonths: 6`) and
+code turns them into dates, and the request is passed as quoted data so text inside it can't
+rewrite the instructions.
+
+```
+pnpm icp:parse                       # parse the demo request and grade it field by field
+pnpm icp:parse --provider all        # same, on Gemini and Ollama
+pnpm icp:parse "Fintechs in Kenya with 50+ employees"   # your own request
+pnpm llm:models                      # Gemini models your key can use
+```
+
 ## Commands
 
 Run from the repo root:
@@ -107,12 +144,14 @@ Run from the repo root:
 | `pnpm build`        | Production build of every app             |
 | `pnpm lint`         | ESLint                                    |
 | `pnpm typecheck`    | Route type generation + `tsc --noEmit`    |
-| `pnpm test`         | Unit tests (Vitest)                       |
+| `pnpm test`         | Unit tests (Vitest, no network or keys)   |
+| `pnpm icp:parse`    | Parse a request into an ICP with a model  |
+| `pnpm llm:models`   | List Gemini models your key can use       |
 | `pnpm format`       | Format with Prettier                      |
 | `pnpm format:check` | Check formatting (runs in CI)             |
 
-CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck and build on every push to
-`main` and on pull requests.
+CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck, tests and build on every push
+to `main` and on pull requests. Tests use a scripted fake provider, so CI needs no API keys.
 
 ## Deploying to Vercel
 

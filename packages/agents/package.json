@@ -1,0 +1,26 @@
+{
+  "name": "@signalpulse/agents",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SignalPulse's agents and LLM tasks, starting with turning a rep's request into an ICP.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "parse-icp": "tsx scripts/parse-icp.ts"
+  },
+  "dependencies": {
+    "@signalpulse/llm": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@signalpulse/sandbox": "workspace:*",
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

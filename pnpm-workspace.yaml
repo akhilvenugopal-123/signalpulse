@@ -6,9 +6,13 @@ packages:
 catalog:
   typescript: ^5
   "@types/node": ^24
+  zod: ^4.6.7
+  vitest: ^5.1.2
+  tsx: ^4.23.15
 
 # Packages allowed to run install scripts (moved here from the Next.js template).
 allowBuilds:
-  esbuild: true # used by drizzle-kit to load drizzle.config.ts
+  esbuild: true # used by drizzle-kit and tsx to load TypeScript
+  protobufjs: false # pulled in by @google/genai; its postinstall only prints a version notice
   sharp: false
   unrs-resolver: false
