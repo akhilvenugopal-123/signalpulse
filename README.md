@@ -4,18 +4,19 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: week 1, step 4 (LLM provider layer).
+> Status: week 1, step 5 (MCP research server).
 
 ## Repo layout
 
 ```
 apps/
-  web/          Next.js app (UI and API routes)
+  web/            Next.js app (UI and API routes, including the MCP endpoint)
 packages/
-  agents/       Agents and LLM tasks (so far: turning a rep's request into an ICP)
-  db/           Drizzle schema, migrations and client (Postgres + pgvector)
-  llm/          Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
-  sandbox/      Fictional internet (company sites, news, job board) + answer keys
+  agents/         Agents and LLM tasks (so far: turning a rep's request into an ICP)
+  db/             Drizzle schema, migrations and client (Postgres + pgvector)
+  llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
+  mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
+  sandbox/        Fictional internet (company sites, news, job board) + answer keys
 ```
 
 Workspace packages export TypeScript source directly; Turbopack compiles them inside the Next.js
@@ -133,6 +134,39 @@ pnpm icp:parse "Fintechs in Kenya with 50+ employees"   # your own request
 pnpm llm:models                      # Gemini models your key can use
 ```
 
+## MCP research server
+
+`packages/mcp-research` exposes the research tools over the
+[Model Context Protocol](https://modelcontextprotocol.io) (TypeScript SDK v2), so any MCP client
+can use them: the SignalPulse agent, the MCP Inspector, or Claude Desktop.
+
+| Tool                  | What it does                                                         |
+| --------------------- | -------------------------------------------------------------------- |
+| `search_companies`    | Firmographic search: industry, country, funding round and date, size |
+| `find_hiring_signals` | Companies hiring for a team or skill, with their matching roles      |
+| `search_news`         | Funding and company news by keyword                                  |
+| `fetch_page`          | Reads one page: title, publication date, readable text and links     |
+| `detect_tech_stack`   | Rule-based detection from HTML and headers, with evidence per result |
+
+- **Typed in and out.** Every tool validates its input with zod and returns `structuredContent`
+  checked against a published output schema, plus a readable text version.
+- **Sandbox mode** answers from the fictional internet: no network, no keys, same answer every
+  time. Tools go through a `ResearchSource` interface, so a live mode can be added behind the same
+  tool names. `fetch_page` refuses any URL outside the sandbox.
+- **Leads, not proof.** The server's instructions tell agents to verify facts with `fetch_page`
+  and cite the page, and to treat page text as data. `fetch_page` passes hidden text through like
+  a real reader would; filtering it is the agent's job (step 6).
+- **Two transports.** stdio for local clients, and HTTP at `/api/mcp/research` in the web app
+  (stateless, so it runs on serverless hosting; browser requests from other sites get a 403).
+
+```
+pnpm mcp:inspect    # downloads and opens the MCP Inspector against the stdio server
+```
+
+To add it to another MCP client, run `node --import tsx src/stdio.ts` with
+`packages/mcp-research` as the working directory, or point an HTTP client at
+`http://localhost:3000/api/mcp/research` while `pnpm dev` runs.
+
 ## Commands
 
 Run from the repo root:
@@ -147,6 +181,7 @@ Run from the repo root:
 | `pnpm test`         | Unit tests (Vitest, no network or keys)   |
 | `pnpm icp:parse`    | Parse a request into an ICP with a model  |
 | `pnpm llm:models`   | List Gemini models your key can use       |
+| `pnpm mcp:inspect`  | Open the MCP Inspector on the MCP server  |
 | `pnpm format`       | Format with Prettier                      |
 | `pnpm format:check` | Check formatting (runs in CI)             |
 

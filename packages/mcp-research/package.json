@@ -1,0 +1,29 @@
+{
+  "name": "@signalpulse/mcp-research",
+  "version": "0.0.0",
+  "private": true,
+  "description": "MCP server with SignalPulse's research tools: company search, hiring signals, news, page fetch and tech-stack detection.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "stdio": "tsx src/stdio.ts",
+    "inspect": "npx -y @modelcontextprotocol/inspector@2.16.0 node --import tsx src/stdio.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@signalpulse/sandbox": "workspace:*",
+    "node-html-parser": "9.0.7",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
