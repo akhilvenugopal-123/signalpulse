@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@signalpulse/llm": "workspace:*",
+    "@signalpulse/mcp-research": "workspace:*",
     "@signalpulse/sandbox": "workspace:*",
     "next": "16.4.6",
     "react": "19.3.0",

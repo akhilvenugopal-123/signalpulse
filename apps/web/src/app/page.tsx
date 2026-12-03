@@ -9,7 +9,7 @@ const WEEK_ONE_STEPS = [
   { label: "Database schema (Drizzle, Postgres + pgvector)", done: true },
   { label: "Sandbox internet: first 5 fictional companies + answer keys", done: true },
   { label: "LLM provider layer (Gemini, Ollama)", done: true },
-  { label: "MCP research server (sandbox mode)", done: false },
+  { label: "MCP research server (sandbox mode)", done: true },
   { label: "One agent researching one company", done: false },
   { label: "Eval script v0 (precision / recall)", done: false },
   { label: "First lead card UI", done: false },

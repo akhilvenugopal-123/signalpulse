@@ -19,6 +19,7 @@
     "db:studio": "pnpm --filter @signalpulse/db db:studio",
     "llm:models": "pnpm --filter @signalpulse/llm models",
     "icp:parse": "pnpm --filter @signalpulse/agents parse-icp",
+    "mcp:inspect": "pnpm --filter @signalpulse/mcp-research inspect",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
