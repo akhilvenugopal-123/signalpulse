@@ -68,8 +68,16 @@ function normalizeSchema(node: unknown): unknown {
 
 /** zod -> JSON Schema that Gemini's responseJsonSchema and Ollama's `format` both accept. */
 export function toJsonSchema(schema: z.ZodType): JsonSchema {
-  const { $schema: _ignored, ...jsonSchema } = z.toJSONSchema(schema) as JsonSchema;
-  return normalizeSchema(jsonSchema) as JsonSchema;
+  return portableJsonSchema(z.toJSONSchema(schema) as JsonSchema);
+}
+
+/**
+ * Any JSON Schema (e.g. an MCP tool's inputSchema) -> the subset Gemini and Ollama both accept,
+ * for structured output or for tool parameters.
+ */
+export function portableJsonSchema(schema: JsonSchema): JsonSchema {
+  const { $schema: _ignored, ...rest } = schema;
+  return normalizeSchema(rest) as JsonSchema;
 }
 
 /** Some models wrap JSON in a ```json fence even in JSON mode. */

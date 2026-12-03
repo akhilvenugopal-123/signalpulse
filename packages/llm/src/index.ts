@@ -7,10 +7,17 @@
  */
 export * from "./types";
 export { LLMError, isLLMError, type LLMErrorKind } from "./errors";
-export { DEFAULT_MODELS, DEFAULT_OLLAMA_HOST, loadLLMConfig, type LLMConfig } from "./config";
+export {
+  DEFAULT_MODELS,
+  DEFAULT_OLLAMA_CONTEXT_LENGTH,
+  DEFAULT_OLLAMA_HOST,
+  loadLLMConfig,
+  type LLMConfig,
+} from "./config";
 export { backoffDelay, withRetry, type RetryOptions } from "./retry";
 export {
   generateObject,
+  portableJsonSchema,
   toJsonSchema,
   type GenerateObjectOptions,
   type GenerateObjectResult,

@@ -15,9 +15,20 @@ export const DEFAULT_MODELS: Record<ProviderId, Record<ModelRole, string>> = {
 
 export const DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434";
 
+/**
+ * 16k tokens fits a research agent's conversation (several pages of text plus tool calls).
+ * qwen3:4b supports 32k; each extra 8k costs roughly 1 GB of RAM.
+ */
+export const DEFAULT_OLLAMA_CONTEXT_LENGTH = 16_384;
+
 export type LLMConfig =
   | { provider: "gemini"; apiKey: string; models: Record<ModelRole, string> }
-  | { provider: "ollama"; host: string; models: Record<ModelRole, string> };
+  | {
+      provider: "ollama";
+      host: string;
+      models: Record<ModelRole, string>;
+      contextLength: number;
+    };
 
 type Env = Record<string, string | undefined>;
 
@@ -34,6 +45,7 @@ function value(env: Env, name: string): string | undefined {
  *   GEMINI_MODEL_FAST    / GEMINI_MODEL_STRONG
  *   OLLAMA_HOST          default http://127.0.0.1:11434
  *   OLLAMA_MODEL_FAST    / OLLAMA_MODEL_STRONG
+ *   OLLAMA_NUM_CTX       context window in tokens, default 16384
  *
  * `provider` overrides LLM_PROVIDER, e.g. for a --provider flag.
  */
@@ -62,6 +74,14 @@ export function loadLLMConfig(env: Env = process.env, provider?: ProviderId): LL
     };
   }
 
+  const numCtx = value(env, "OLLAMA_NUM_CTX");
+  const contextLength = numCtx === undefined ? DEFAULT_OLLAMA_CONTEXT_LENGTH : Number(numCtx);
+  if (!Number.isInteger(contextLength) || contextLength < 2048) {
+    throw new Error(
+      `OLLAMA_NUM_CTX must be a whole number of tokens, at least 2048; got "${numCtx}".`,
+    );
+  }
+
   return {
     provider: "ollama",
     host: value(env, "OLLAMA_HOST") ?? DEFAULT_OLLAMA_HOST,
@@ -69,5 +89,6 @@ export function loadLLMConfig(env: Env = process.env, provider?: ProviderId): LL
       fast: value(env, "OLLAMA_MODEL_FAST") ?? DEFAULT_MODELS.ollama.fast,
       strong: value(env, "OLLAMA_MODEL_STRONG") ?? DEFAULT_MODELS.ollama.strong,
     },
+    contextLength,
   };
 }

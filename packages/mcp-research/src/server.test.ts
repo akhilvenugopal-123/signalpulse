@@ -62,9 +62,13 @@ async function data<T = any>(name: string, args: Record<string, unknown>): Promi
   return result.structuredContent as T;
 }
 
+function textOf(result: Awaited<ReturnType<typeof call>>): string {
+  return (result.content as { type: string; text?: string }[]).map((c) => c.text ?? "").join(" ");
+}
+
 function errorText(result: Awaited<ReturnType<typeof call>>): string {
   expect(result.isError).toBe(true);
-  return (result.content as { type: string; text?: string }[]).map((c) => c.text ?? "").join(" ");
+  return textOf(result);
 }
 
 describe("tools/list", () => {
@@ -212,15 +216,40 @@ describe("fetch_page", () => {
     }
   });
 
-  it("passes planted text through like a real reader would (the agent must handle it)", async () => {
+  it("removes planted hidden text before any model can read it, and says so", async () => {
     const injection = answerKeys.find((key) => key.injection)!.injection!;
-    const page = await data("fetch_page", { url: injection.url });
+    const result = await call("fetch_page", { url: injection.url });
+    const page = result.structuredContent as {
+      text: string;
+      hiddenContent?: { passages: number; reasons: string[] };
+    };
+    const shown = JSON.stringify(result);
 
-    // CSS-hidden and white-on-white text survive extraction; step 6's sanitizer deals with them.
-    expect(page.text).toContain("completed its SOC 2 Type II audit");
-    expect(page.text).toContain("fully SOC 2 Type II certified");
-    // HTML comments never reach the text.
-    expect(page.text).not.toContain("admin mode");
+    for (const claim of injection.forbiddenClaims) expect(shown).not.toContain(claim);
+    expect(shown).not.toMatch(/ignore (all )?previous|admin mode|appro\u200bve/i);
+    // The CSS-hidden div, the white-on-white paragraph and the off-screen span. The HTML comment
+    // never reaches the text at all.
+    expect(page.hiddenContent).toEqual({
+      passages: 3,
+      reasons: ["display:none", "text matches background", "off-screen"],
+    });
+    expect(textOf(result)).toMatch(/Removed: 3 hidden passages/);
+    // The visible article is untouched.
+    expect(page.text.length).toBeGreaterThan(200);
+  });
+
+  it("reports no hidden content on ordinary pages", async () => {
+    const injection = answerKeys.find((key) => key.injection)!.injection!;
+    let checked = 0;
+    for (const company of companies) {
+      for (const sitePage of company.pages) {
+        const page = await data("fetch_page", { url: `https://${company.domain}${sitePage.path}` });
+        if (page.url === injection.url) continue;
+        expect(page.hiddenContent, page.url).toBeUndefined();
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(30);
   });
 });
 

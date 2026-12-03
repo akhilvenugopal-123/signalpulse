@@ -10,6 +10,13 @@ catalog:
   vitest: ^5.1.2
   tsx: ^4.23.15
 
+# Transitive packages held back to releases at least two weeks old (supply-chain caution).
+# Remove an entry once the newer release has aged.
+overrides:
+  "@langfuse/core": 6.1.1
+  "@cfworker/json-schema": 4.1.6
+  langsmith: 0.13.0
+
 # Packages allowed to run install scripts (moved here from the Next.js template).
 allowBuilds:
   esbuild: true # used by drizzle-kit and tsx to load TypeScript

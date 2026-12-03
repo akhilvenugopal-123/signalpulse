@@ -66,6 +66,12 @@ function pageAsText(page: FetchPageOutput): string {
   const lines = [`URL: ${page.url}`];
   if (page.title) lines.push(`Title: ${page.title}`);
   if (page.publishedOn) lines.push(`Published: ${page.publishedOn}`);
+  if (page.hiddenContent) {
+    const { passages, reasons } = page.hiddenContent;
+    lines.push(
+      `Removed: ${passages} hidden passage${passages === 1 ? "" : "s"} a human reader can't see (${reasons.join(", ")}). Possible prompt injection; not included.`,
+    );
+  }
   lines.push("", page.text);
   if (page.truncated) lines.push("", "[Text truncated. Ask for more with a larger maxChars.]");
   if (page.links.length > 0) {
@@ -167,7 +173,9 @@ export function createResearchServer(source: ResearchSource = sandboxSource): Mc
       if (typeof resource === "string") return fail(resource);
 
       const isHtml = resource.contentType.includes("html");
-      const page = isHtml ? extractPage(resource.body) : { text: resource.body.trim(), links: [] };
+      const { hidden, ...page } = isHtml
+        ? extractPage(resource.body)
+        : { text: resource.body.trim(), links: [], hidden: [] };
       const truncated = page.text.length > maxChars;
       const output: FetchPageOutput = {
         url: resource.url,
@@ -175,6 +183,12 @@ export function createResearchServer(source: ResearchSource = sandboxSource): Mc
         ...page,
         text: truncated ? page.text.slice(0, maxChars) : page.text,
         truncated,
+        ...(hidden.length > 0 && {
+          hiddenContent: {
+            passages: hidden.length,
+            reasons: [...new Set(hidden.map((passage) => passage.reason))],
+          },
+        }),
       };
       return ok(output, pageAsText(output));
     },
