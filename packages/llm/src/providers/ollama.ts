@@ -1,12 +1,43 @@
-import { Ollama } from "ollama";
+import { Ollama, type Message } from "ollama";
 
 import { LLMError } from "../errors";
-import type { JsonSchema, LLMProvider, ModelRole } from "../types";
+import {
+  localToolCallId,
+  type ChatMessage,
+  type JsonSchema,
+  type LLMProvider,
+  type ModelRole,
+} from "../types";
 
 export interface OllamaSettings {
   /** Default http://127.0.0.1:11434. */
   host: string;
   models: Record<ModelRole, string>;
+  /** Context window in tokens (Ollama's num_ctx). Agents that read web pages need more than the default. */
+  contextLength?: number;
+}
+
+/** ChatMessage[] -> Ollama messages. Ollama matches tool results by tool name. Exported for tests. */
+export function toOllamaMessages(messages: ChatMessage[]): Message[] {
+  return messages.map((message): Message => {
+    if (message.role === "user") return { role: "user", content: message.content };
+    if (message.role === "tool") {
+      return {
+        role: "tool",
+        tool_name: message.name,
+        content: message.isError ? `Error: ${message.content}` : message.content,
+      };
+    }
+    return {
+      role: "assistant",
+      content: message.content,
+      ...(message.toolCalls?.length && {
+        tool_calls: message.toolCalls.map((call) => ({
+          function: { name: call.name, arguments: call.args },
+        })),
+      }),
+    };
+  });
 }
 
 /**
@@ -39,15 +70,39 @@ export function createOllamaProvider(settings: OllamaSettings): LLMProvider {
           stream: false,
           // Thinking models (qwen3) would spend minutes reasoning on a CPU for an extraction task.
           think: false,
-          messages: [...(system ? [{ role: "system", content: system }] : []), ...request.messages],
+          messages: [
+            ...(system ? [{ role: "system", content: system }] : []),
+            ...toOllamaMessages(request.messages),
+          ],
           format: request.jsonSchema,
-          options: { temperature: request.temperature, num_predict: request.maxOutputTokens },
+          ...(request.tools?.length &&
+            request.toolChoice !== "none" && {
+              tools: request.tools.map((tool) => ({
+                type: "function",
+                function: {
+                  name: tool.name,
+                  description: tool.description,
+                  parameters: tool.parameters,
+                },
+              })),
+            }),
+          options: {
+            temperature: request.temperature,
+            num_predict: request.maxOutputTokens,
+            num_ctx: settings.contextLength,
+          },
         });
       } catch (error) {
         throw toOllamaError(error, model, settings.host);
       }
 
-      if (!response.message.content.trim()) {
+      const toolCalls = (response.message.tool_calls ?? []).map((call) => ({
+        id: localToolCallId(),
+        name: call.function.name,
+        args: call.function.arguments ?? {},
+      }));
+
+      if (!response.message.content.trim() && toolCalls.length === 0) {
         throw new LLMError("invalid_output", `Ollama (${model}) returned an empty reply.`, {
           provider: "ollama",
         });
@@ -55,6 +110,7 @@ export function createOllamaProvider(settings: OllamaSettings): LLMProvider {
 
       return {
         text: response.message.content,
+        toolCalls,
         provider: "ollama",
         model,
         usage: {

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_MODELS, DEFAULT_OLLAMA_HOST, loadLLMConfig } from "./config";
+import {
+  DEFAULT_MODELS,
+  DEFAULT_OLLAMA_CONTEXT_LENGTH,
+  DEFAULT_OLLAMA_HOST,
+  loadLLMConfig,
+} from "./config";
 
 describe("loadLLMConfig", () => {
   it("uses Ollama with defaults when nothing is set", () => {
@@ -8,6 +13,7 @@ describe("loadLLMConfig", () => {
       provider: "ollama",
       host: DEFAULT_OLLAMA_HOST,
       models: DEFAULT_MODELS.ollama,
+      contextLength: DEFAULT_OLLAMA_CONTEXT_LENGTH,
     });
   });
 
@@ -39,11 +45,18 @@ describe("loadLLMConfig", () => {
       OLLAMA_HOST: "http://gpu-box:11434",
       OLLAMA_MODEL_FAST: "qwen3:1.7b",
       OLLAMA_MODEL_STRONG: "  ",
+      OLLAMA_NUM_CTX: "32768",
     });
     expect(config).toEqual({
       provider: "ollama",
       host: "http://gpu-box:11434",
       models: { fast: "qwen3:1.7b", strong: DEFAULT_MODELS.ollama.strong },
+      contextLength: 32_768,
     });
+  });
+
+  it("rejects a context length that isn't a usable number of tokens", () => {
+    expect(() => loadLLMConfig({ OLLAMA_NUM_CTX: "lots" })).toThrow(/OLLAMA_NUM_CTX/);
+    expect(() => loadLLMConfig({ OLLAMA_NUM_CTX: "512" })).toThrow(/at least 2048/);
   });
 });

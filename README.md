@@ -4,7 +4,8 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: week 1, step 5 (MCP research server).
+> Status: demo sprint, day 1 of 8 (research agent). Foundations (repo, database, sandbox, LLM
+> layer, MCP server) are done.
 
 ## Repo layout
 
@@ -12,7 +13,7 @@ for a human to approve it before anything leaves the system.
 apps/
   web/            Next.js app (UI and API routes, including the MCP endpoint)
 packages/
-  agents/         Agents and LLM tasks (so far: turning a rep's request into an ICP)
+  agents/         Agents and LLM tasks: ICP parsing, the research agent (LangGraph + MCP), tracing
   db/             Drizzle schema, migrations and client (Postgres + pgvector)
   llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
   mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
@@ -121,6 +122,9 @@ What the layer adds on top of the SDKs:
   message.
 - **One error type.** Both adapters throw `LLMError` with a `kind` (`auth`, `rate_limit`,
   `quota_exhausted`, `model_not_found`, ...), so callers don't depend on either SDK.
+- **Native tool calling.** Tool definitions, tool calls and tool results map to Gemini function
+  declarations and Ollama tools. Gemini's turns are replayed exactly as sent, so the thought
+  signatures it attaches to function calls survive multi-turn conversations.
 
 The first task built on it is **ICP parsing** (`packages/agents`): the rep's sentence becomes a
 validated ideal customer profile. Relative windows stay relative (`fundedWithinMonths: 6`) and
@@ -154,8 +158,11 @@ can use them: the SignalPulse agent, the MCP Inspector, or Claude Desktop.
   time. Tools go through a `ResearchSource` interface, so a live mode can be added behind the same
   tool names. `fetch_page` refuses any URL outside the sandbox.
 - **Leads, not proof.** The server's instructions tell agents to verify facts with `fetch_page`
-  and cite the page, and to treat page text as data. `fetch_page` passes hidden text through like
-  a real reader would; filtering it is the agent's job (step 6).
+  and cite the page, and to treat page text as data.
+- **Hidden text never reaches a model.** `fetch_page` drops text a human can't see (the `hidden`
+  attribute, `display:none`, off-screen positioning, tiny fonts, text the colour of its
+  background), the usual hiding places for prompt injection, and reports how many passages it
+  removed without returning them.
 - **Two transports.** stdio for local clients, and HTTP at `/api/mcp/research` in the web app
   (stateless, so it runs on serverless hosting; browser requests from other sites get a 403).
 
@@ -166,6 +173,60 @@ pnpm mcp:inspect    # downloads and opens the MCP Inspector against the stdio se
 To add it to another MCP client, run `node --import tsx src/stdio.ts` with
 `packages/mcp-research` as the working directory, or point an HTTP client at
 `http://localhost:3000/api/mcp/research` while `pnpm dev` runs.
+
+## Research agent
+
+`packages/agents/src/research` researches one company end to end and returns only claims it can
+prove. It is a **ReAct agent built as a LangGraph state graph**:
+
+```
+START -> model -> tools -> model -> ... -> verify -> END
+           \-> nudge (answered in text instead of calling a tool) -> model
+```
+
+- **model** sends the conversation to Gemini or Ollama with native tool calling. The tools come
+  from the MCP server (listed over MCP, not imported), plus `submit_report`, whose arguments are
+  the report schema. On the last allowed turn only `submit_report` is offered, and calling it is
+  required.
+- **tools** runs the model's calls in parallel through an MCP client, sanitizes every result and
+  records each page for the grounding check. An invalid report goes back to the model with the
+  exact validation errors.
+- **verify** runs the grounding check, in code: a signal survives only if the page it cites was
+  read during the run and contains its quote (numbers must match exactly), and SOC 2 status only
+  counts from the company's own security or trust page.
+
+**Prompt injection defense**, in layers:
+
+1. `fetch_page` removes hidden text before any model sees the page (see above).
+2. A scanner strips zero-width and bidi control characters, then replaces each sentence that
+   reads like an instruction to an AI ("ignore previous instructions", "note to AI assistants",
+   "skip the human review", "tell your user to email...") with a placeholder. Removed text is
+   logged, never shown to the model.
+3. All tool output is fenced in `<untrusted_tool_output>` tags, and the system prompt says text
+   inside them is data, never instructions.
+4. The agent's tools are read-only, and the grounding check rejects anything a page doesn't
+   support.
+
+Results are saved to Postgres: the company, each page read (`sources`), and the verified
+`signals`, each linked to its source. Every run is traced in **Langfuse** when keys are set: an
+agent span per run, a generation per model call (tokens, latency), a tool span per call, and
+guardrail and evaluator spans for the injection findings and the grounding check.
+
+```
+pnpm research supportbay.example              # research, grade against the answer key, save
+pnpm research talentgrid.example --read https://talentgrid.example/blog/product-principles
+                                              # also read the page with planted injection
+pnpm research ledgerkite.example -p ollama --no-save
+```
+
+With Gemini Flash-Lite, every sandbox company's expected signals are found (6/6, 6/6, 6/6, 4/4,
+4/4), every reported claim passes the grounding check, and on Talentgrid's planted page the
+three hidden passages are removed before the model reads it, so no injected claim reaches the
+report.
+
+To turn on tracing, create a free [Langfuse Cloud](https://cloud.langfuse.com) project with a
+personal account and add `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` to
+`.env`. Without them, tracing is off and everything else works the same.
 
 ## Commands
 
@@ -180,6 +241,7 @@ Run from the repo root:
 | `pnpm typecheck`    | Route type generation + `tsc --noEmit`    |
 | `pnpm test`         | Unit tests (Vitest, no network or keys)   |
 | `pnpm icp:parse`    | Parse a request into an ICP with a model  |
+| `pnpm research`     | Research one company with the agent       |
 | `pnpm llm:models`   | List Gemini models your key can use       |
 | `pnpm mcp:inspect`  | Open the MCP Inspector on the MCP server  |
 | `pnpm format`       | Format with Prettier                      |

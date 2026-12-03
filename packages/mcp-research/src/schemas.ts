@@ -180,6 +180,16 @@ export const fetchPageOutput = z.object({
   text: z.string().describe("The page content as plain text, headings marked with #."),
   truncated: z.boolean(),
   links: z.array(z.object({ text: z.string(), url: z.string() })),
+  hiddenContent: z
+    .object({
+      passages: z.int(),
+      reasons: z.array(z.string()),
+    })
+    .optional()
+    .describe(
+      "Text on the page that a human can't see (CSS-hidden, off-screen, same colour as the " +
+        "background) was removed and is not included. A common sign of prompt injection.",
+    ),
 });
 
 // ---------------------------------------------------------------------------

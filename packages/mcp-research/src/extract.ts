@@ -2,12 +2,14 @@
  * Turns a page's HTML into what a reader tool hands an agent: title, description, publication
  * date, readable text and links.
  *
- * It drops what a reader never shows (scripts, styles, comments, <head>) but does NOT judge
- * whether visible-looking text is really visible: CSS-hidden or white-on-white text passes
- * through. Treating page text as untrusted is the agent's job (the sanitizer, step 6), exactly
- * as it would be with a real web reader.
+ * It drops what a reader never shows (scripts, styles, comments, <head>) and text a human can't
+ * see (see hidden.ts: display:none, off-screen, text the colour of its background...), which is
+ * where indirect prompt injection usually hides. Hidden passages are counted, not returned, so
+ * no model ever reads them. Visible text is still untrusted: the agent scans and fences it too.
  */
 import { HTMLElement, parse, TextNode, type Node } from "node-html-parser";
+
+import { hidingReason, type HidingReason } from "./hidden";
 
 const SKIPPED = new Set(["head", "script", "style", "noscript", "template", "svg", "iframe"]);
 const BLOCKS = new Set([
@@ -42,6 +44,28 @@ export interface ExtractedPage {
   publishedOn?: string;
   text: string;
   links: { text: string; url: string }[];
+  /** Passages removed because a human couldn't see them. Their text is deliberately not kept. */
+  hidden: { reason: HidingReason; chars: number }[];
+}
+
+/** Removes elements whose text a human can't see and reports what was removed. */
+function removeHidden(root: HTMLElement): ExtractedPage["hidden"] {
+  const removed: ExtractedPage["hidden"] = [];
+  const visit = (element: HTMLElement): void => {
+    for (const child of [...element.childNodes]) {
+      if (!(child instanceof HTMLElement)) continue;
+      const reason = hidingReason(child);
+      if (reason) {
+        const chars = oneLine(child.text).length;
+        if (chars > 0) removed.push({ reason, chars });
+        child.remove();
+      } else {
+        visit(child);
+      }
+    }
+  };
+  visit(root);
+  return removed;
 }
 
 export function parseHtml(html: string): HTMLElement {
@@ -97,6 +121,7 @@ function readableText(root: HTMLElement): string {
 
 export function extractPage(html: string): ExtractedPage {
   const root = parseHtml(html);
+  const hidden = removeHidden(root);
   const title = root.querySelector("title")?.text;
   const description = root.querySelector('meta[name="description"]')?.getAttribute("content");
   const published = root.querySelector("main time[datetime]")?.getAttribute("datetime");
@@ -118,5 +143,6 @@ export function extractPage(html: string): ExtractedPage {
     ...(published && { publishedOn: published }),
     text: readableText(root),
     links,
+    hidden,
   };
 }

@@ -1,22 +1,24 @@
 /**
- * Renders the landing page at / (http://localhost:3000): the SignalPulse intro, the "Week 1 build"
+ * Renders the landing page at / (http://localhost:3000): the SignalPulse intro, the "Build plan"
  * checklist, the "Browse the sandbox internet" button and the model providers footer.
  */
 import { PROVIDER_IDS } from "@signalpulse/llm";
 
-const WEEK_ONE_STEPS = [
-  { label: "Repo skeleton: pnpm, Turborepo, Next.js, CI", done: true },
-  { label: "Database schema (Drizzle, Postgres + pgvector)", done: true },
-  { label: "Sandbox internet: first 5 fictional companies + answer keys", done: true },
-  { label: "LLM provider layer (Gemini, Ollama)", done: true },
+const BUILD_STEPS = [
+  { label: "Foundations: repo, Postgres + pgvector, sandbox internet, LLM layer", done: true },
   { label: "MCP research server (sandbox mode)", done: true },
-  { label: "One agent researching one company", done: false },
-  { label: "Eval script v0 (precision / recall)", done: false },
-  { label: "First lead card UI", done: false },
+  { label: "Research agent: LangGraph + MCP, injection defense, grounding, Langfuse", done: true },
+  { label: "Multi-agent pipeline (supervisor, ReAct workers) and eval v0", done: false },
+  { label: "RAG: case studies, hybrid search, reranking, critic loop", done: false },
+  { label: "Live agent stream (AG-UI) and lead cards", done: false },
+  { label: "Human approval queue and memory", done: false },
+  { label: "A2A compliance agent and evals in CI", done: false },
+  { label: "Deploy (Vercel + Neon) with replay mode", done: false },
+  { label: "Demo video", done: false },
 ] as const;
 
 export default function Home() {
-  const completed = WEEK_ONE_STEPS.filter((step) => step.done).length;
+  const completed = BUILD_STEPS.filter((step) => step.done).length;
 
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-10 px-4 py-16 sm:px-6">
@@ -36,14 +38,14 @@ export default function Home() {
       <section aria-labelledby="progress-heading" className="flex flex-col gap-4">
         <div className="flex items-baseline justify-between">
           <h2 id="progress-heading" className="text-lg font-medium">
-            Week 1 build
+            Build plan
           </h2>
           <span className="font-mono text-sm text-foreground/60">
-            {completed}/{WEEK_ONE_STEPS.length}
+            {completed}/{BUILD_STEPS.length}
           </span>
         </div>
         <ol className="flex flex-col divide-y divide-foreground/10 rounded-lg border border-foreground/10">
-          {WEEK_ONE_STEPS.map((step, index) => (
+          {BUILD_STEPS.map((step, index) => (
             <li key={step.label} className="flex items-center gap-3 px-4 py-3 text-sm">
               <span
                 aria-hidden="true"

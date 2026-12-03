@@ -17,7 +17,11 @@ export function createProvider(
   const provider =
     config.provider === "gemini"
       ? createGeminiProvider({ apiKey: config.apiKey, models: config.models })
-      : createOllamaProvider({ host: config.host, models: config.models });
+      : createOllamaProvider({
+          host: config.host,
+          models: config.models,
+          contextLength: config.contextLength,
+        });
   return options.retry === false ? provider : withRetry(provider, options.retry);
 }
 

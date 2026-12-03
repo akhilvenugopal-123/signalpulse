@@ -1,7 +1,67 @@
-import { GoogleGenAI } from "@google/genai";
+import { FunctionCallingConfigMode, GoogleGenAI, type Content, type Part } from "@google/genai";
 
 import { LLMError } from "../errors";
-import type { LLMProvider, ModelRole } from "../types";
+import {
+  isLocalToolCallId,
+  localToolCallId,
+  type ChatMessage,
+  type LLMProvider,
+  type ModelRole,
+  type ToolCall,
+  type ToolChoice,
+} from "../types";
+
+/** Gemini's own call ids go back to Gemini; ids we made up stay on our side. */
+function geminiId(id: string): string | undefined {
+  return isLocalToolCallId(id) ? undefined : id;
+}
+
+const TOOL_MODES: Record<ToolChoice, FunctionCallingConfigMode> = {
+  auto: FunctionCallingConfigMode.AUTO,
+  required: FunctionCallingConfigMode.ANY,
+  none: FunctionCallingConfigMode.NONE,
+};
+
+/**
+ * ChatMessage[] -> Gemini contents. A model turn that has providerData is replayed exactly as
+ * Gemini sent it (thought signatures included); consecutive tool results become one user turn
+ * with a functionResponse part each, which is how Gemini expects answers to parallel calls.
+ * Exported for tests.
+ */
+export function toGeminiContents(messages: ChatMessage[]): Content[] {
+  const contents: Content[] = [];
+  for (const message of messages) {
+    if (message.role === "user") {
+      contents.push({ role: "user", parts: [{ text: message.content }] });
+    } else if (message.role === "assistant") {
+      if (message.providerData) {
+        contents.push(message.providerData as Content);
+        continue;
+      }
+      const parts: Part[] = [];
+      if (message.content) parts.push({ text: message.content });
+      for (const call of message.toolCalls ?? []) {
+        parts.push({ functionCall: { id: geminiId(call.id), name: call.name, args: call.args } });
+      }
+      contents.push({ role: "model", parts });
+    } else {
+      const part: Part = {
+        functionResponse: {
+          id: geminiId(message.toolCallId),
+          name: message.name,
+          response: message.isError ? { error: message.content } : { output: message.content },
+        },
+      };
+      const previous = contents.at(-1);
+      if (previous?.role === "user" && previous.parts?.every((p) => p.functionResponse)) {
+        previous.parts.push(part);
+      } else {
+        contents.push({ role: "user", parts: [part] });
+      }
+    }
+  }
+  return contents;
+}
 
 export interface GeminiSettings {
   apiKey: string;
@@ -33,10 +93,7 @@ export function createGeminiProvider(settings: GeminiSettings): LLMProvider {
       try {
         response = await client.models.generateContent({
           model,
-          contents: request.messages.map((message) => ({
-            role: message.role === "assistant" ? "model" : "user",
-            parts: [{ text: message.content }],
-          })),
+          contents: toGeminiContents(request.messages),
           config: {
             systemInstruction: request.system,
             temperature: request.temperature,
@@ -48,14 +105,47 @@ export function createGeminiProvider(settings: GeminiSettings): LLMProvider {
               responseMimeType: "application/json",
               responseJsonSchema: request.jsonSchema,
             }),
+            // parametersJsonSchema is the standard-JSON-Schema twin of responseJsonSchema.
+            ...(request.tools?.length && {
+              tools: [
+                {
+                  functionDeclarations: request.tools.map((tool) => ({
+                    name: tool.name,
+                    description: tool.description,
+                    parametersJsonSchema: tool.parameters,
+                  })),
+                },
+              ],
+              toolConfig: {
+                functionCallingConfig: { mode: TOOL_MODES[request.toolChoice ?? "auto"] },
+              },
+            }),
           },
         });
       } catch (error) {
         throw toGeminiError(error, model);
       }
 
-      const text = response.text;
-      if (!text) {
+      const content = response.candidates?.[0]?.content;
+      const parts = content?.parts ?? [];
+      // Read the parts directly: the SDK's `text` getter warns when a reply also has calls.
+      const text = parts
+        .filter((part) => typeof part.text === "string" && !part.thought)
+        .map((part) => part.text)
+        .join("");
+      const toolCalls: ToolCall[] = parts.flatMap((part) =>
+        part.functionCall?.name
+          ? [
+              {
+                id: part.functionCall.id ?? localToolCallId(),
+                name: part.functionCall.name,
+                args: part.functionCall.args ?? {},
+              },
+            ]
+          : [],
+      );
+
+      if (!text && toolCalls.length === 0) {
         const reason =
           response.promptFeedback?.blockReason ?? response.candidates?.[0]?.finishReason ?? "none";
         throw new LLMError(
@@ -70,6 +160,8 @@ export function createGeminiProvider(settings: GeminiSettings): LLMProvider {
       const usage = response.usageMetadata;
       return {
         text,
+        toolCalls,
+        providerData: toolCalls.length > 0 ? content : undefined,
         provider: "gemini",
         model,
         usage: {
