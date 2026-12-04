@@ -2,7 +2,7 @@
   "name": "@signalpulse/agents",
   "version": "0.0.0",
   "private": true,
-  "description": "SignalPulse agents: the ICP parser and the research agent (LangGraph + MCP tools), with prompt-injection defense, grounding checks and Langfuse tracing.",
+  "description": "SignalPulse agents: the campaign supervisor, research agent (LangGraph + MCP tools), case study retrieval (hybrid search + reranking) and copywriter with a critic, plus prompt-injection defense, grounding checks, evals and Langfuse tracing.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -13,7 +13,8 @@
     "parse-icp": "tsx scripts/parse-icp.ts",
     "research": "tsx scripts/research.ts",
     "campaign": "tsx scripts/campaign.ts",
-    "eval": "tsx scripts/eval.ts"
+    "eval": "tsx scripts/eval.ts",
+    "rag": "tsx scripts/rag.ts"
   },
   "dependencies": {
     "@langchain/core": "1.5.0",

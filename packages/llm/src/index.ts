@@ -8,6 +8,7 @@
 export * from "./types";
 export { LLMError, isLLMError, type LLMErrorKind } from "./errors";
 export {
+  DEFAULT_EMBEDDING_MODELS,
   DEFAULT_GEMINI_RPM,
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_CONTEXT_LENGTH,
@@ -15,8 +16,16 @@ export {
   loadLLMConfig,
   type LLMConfig,
 } from "./config";
-export { backoffDelay, withRetry, type RetryOptions } from "./retry";
-export { withRateLimit, type RateLimitOptions } from "./rate-limit";
+export {
+  DEFAULT_EMBEDDING_DIMENSIONS,
+  cosineSimilarity,
+  normalizeVector,
+  type EmbeddingProvider,
+  type EmbeddingTask,
+} from "./embeddings";
+export { backoffDelay, retryCall, withRetry, type RetryOptions } from "./retry";
+export { createRateLimiter, withRateLimit, type RateLimitOptions } from "./rate-limit";
+export { withModelFallback, type FallbackOptions } from "./fallback";
 export {
   generateObject,
   portableJsonSchema,
@@ -24,6 +33,23 @@ export {
   type GenerateObjectOptions,
   type GenerateObjectResult,
 } from "./structured";
-export { createProvider, providerFromEnv, type CreateProviderOptions } from "./create";
-export { createGeminiProvider, type GeminiSettings } from "./providers/gemini";
-export { createOllamaProvider, type OllamaSettings } from "./providers/ollama";
+export {
+  createEmbedder,
+  createProvider,
+  embedderFromEnv,
+  providerFromEnv,
+  type CreateEmbedderOptions,
+  type CreateProviderOptions,
+} from "./create";
+export {
+  createGeminiEmbedder,
+  createGeminiProvider,
+  type GeminiEmbeddingSettings,
+  type GeminiSettings,
+} from "./providers/gemini";
+export {
+  createOllamaEmbedder,
+  createOllamaProvider,
+  type OllamaEmbeddingSettings,
+  type OllamaSettings,
+} from "./providers/ollama";

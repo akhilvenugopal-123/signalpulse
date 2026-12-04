@@ -1,5 +1,6 @@
 import { FunctionCallingConfigMode, GoogleGenAI, type Content, type Part } from "@google/genai";
 
+import { batches, normalizeVector, type EmbeddingProvider } from "../embeddings";
 import { LLMError } from "../errors";
 import {
   isLocalToolCallId,
@@ -170,6 +171,69 @@ export function createGeminiProvider(settings: GeminiSettings): LLMProvider {
         },
         latencyMs: Math.round(performance.now() - started),
       };
+    },
+  };
+}
+
+export interface GeminiEmbeddingSettings {
+  apiKey: string;
+  /** e.g. "gemini-embedding-001". */
+  model: string;
+  dimensions: number;
+  /** Per-request timeout. Default 60 s. */
+  timeoutMs?: number;
+}
+
+/** Gemini's limit on texts per embedContent request. */
+const GEMINI_EMBED_BATCH = 100;
+
+/**
+ * Gemini embeddings. Several texts go in one request, and Gemini returns one vector per text.
+ * (gemini-embedding-2 instead folds a list into a single vector, so it would need one request
+ * per text; gemini-embedding-001 is the default for that reason.) Vectors shortened below the
+ * model's full size aren't unit length, so they're normalized here.
+ */
+export function createGeminiEmbedder(settings: GeminiEmbeddingSettings): EmbeddingProvider {
+  const client = new GoogleGenAI({
+    apiKey: settings.apiKey,
+    httpOptions: { timeout: settings.timeoutMs ?? 60_000, retryOptions: { attempts: 1 } },
+  });
+
+  return {
+    id: "gemini",
+    model: settings.model,
+    dimensions: settings.dimensions,
+    async embed(texts, task) {
+      const vectors: number[][] = [];
+      for (const batch of batches(texts, GEMINI_EMBED_BATCH)) {
+        let response;
+        try {
+          response = await client.models.embedContent({
+            model: settings.model,
+            contents: batch,
+            config: {
+              outputDimensionality: settings.dimensions,
+              taskType: task === "query" ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT",
+            },
+          });
+        } catch (error) {
+          throw toGeminiError(error, settings.model);
+        }
+        const got = response.embeddings ?? [];
+        if (
+          got.length !== batch.length ||
+          got.some((e) => e.values?.length !== settings.dimensions)
+        ) {
+          throw new LLMError(
+            "invalid_output",
+            `Gemini (${settings.model}) returned ${got.length} embeddings for ${batch.length} texts, ` +
+              `or vectors that aren't ${settings.dimensions} long.`,
+            { provider: "gemini" },
+          );
+        }
+        vectors.push(...got.map((e) => normalizeVector(e.values!)));
+      }
+      return vectors;
     },
   };
 }

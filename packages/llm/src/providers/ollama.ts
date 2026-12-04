@@ -1,5 +1,6 @@
 import { Ollama, type Message } from "ollama";
 
+import { normalizeVector, type EmbeddingProvider, type EmbeddingTask } from "../embeddings";
 import { LLMError } from "../errors";
 import {
   localToolCallId,
@@ -119,6 +120,54 @@ export function createOllamaProvider(settings: OllamaSettings): LLMProvider {
         },
         latencyMs: Math.round(performance.now() - started),
       };
+    },
+  };
+}
+
+export interface OllamaEmbeddingSettings {
+  host: string;
+  /** e.g. "nomic-embed-text" (download it first with `ollama pull nomic-embed-text`). */
+  model: string;
+  dimensions: number;
+}
+
+/**
+ * nomic-embed-text was trained with a task prefix on every text and retrieves noticeably worse
+ * without one. Other models get the text as it is.
+ */
+function withTaskPrefix(model: string, text: string, task: EmbeddingTask): string {
+  if (!model.startsWith("nomic-embed")) return text;
+  return `${task === "query" ? "search_query" : "search_document"}: ${text}`;
+}
+
+/** Local embeddings served by Ollama. */
+export function createOllamaEmbedder(settings: OllamaEmbeddingSettings): EmbeddingProvider {
+  const client = new Ollama({ host: settings.host });
+  return {
+    id: "ollama",
+    model: settings.model,
+    dimensions: settings.dimensions,
+    async embed(texts, task) {
+      if (texts.length === 0) return [];
+      let response;
+      try {
+        response = await client.embed({
+          model: settings.model,
+          input: texts.map((text) => withTaskPrefix(settings.model, text, task)),
+        });
+      } catch (error) {
+        throw toOllamaError(error, settings.model, settings.host);
+      }
+      const wrongSize = response.embeddings.find((v) => v.length !== settings.dimensions);
+      if (response.embeddings.length !== texts.length || wrongSize) {
+        throw new LLMError(
+          "invalid_output",
+          `Ollama (${settings.model}) returned ${wrongSize?.length ?? "?"}-long vectors; the index ` +
+            `stores ${settings.dimensions}. Use a ${settings.dimensions}-dimension model such as nomic-embed-text.`,
+          { provider: "ollama" },
+        );
+      }
+      return response.embeddings.map(normalizeVector);
     },
   };
 }

@@ -1,11 +1,13 @@
 import { END, Send } from "@langchain/langgraph";
 import type { CompletionRequest } from "@signalpulse/llm";
-import { createFakeProvider, type FakeTurn } from "@signalpulse/llm/testing";
-import { DEMO_ICP, findCompanyBySlug, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import { createFakeEmbedder, createFakeProvider, type FakeTurn } from "@signalpulse/llm/testing";
+import { caseStudies, DEMO_ICP, findCompanyBySlug, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { gradeCampaign } from "../eval/grade-campaign";
 import { EXPECTED_DEMO_ICP } from "../icp/demo-expectation";
+import { createCaseStudyRetriever } from "../rag/retriever";
+import { createMemoryStore } from "../rag/store";
 import type { ResearchResult } from "../research/agent";
 import { connectResearchTools, type ResearchTools } from "../research/mcp-tools";
 import { SUBMIT_REPORT_TOOL } from "../research/prompt";
@@ -197,6 +199,24 @@ describe("scoreLead", () => {
     expect(lead.reasons[0]).toMatch(/^Scored 15\/100, below 60: .*customers only in India/);
   });
 
+  it("scores hiring from the page's words, not the model's summary of them", () => {
+    const noSecurityRoles: ReportedSignal = {
+      type: "hiring",
+      summary: "Hiring Android and backend engineers, with no security or compliance roles",
+      evidence: "Android Engineer, Backend Engineer, Customer Support Executive",
+      sourceUrl: "/careers",
+      confidence: 1,
+    };
+    const lead = scoreLead({
+      ...base,
+      research: research("acme.example", {}, { soc2: "none" }, [noSecurityRoles]),
+    });
+    expect(lead.items.find((i) => i.id === "hiring")).toMatchObject({
+      points: 5,
+      detail: "Hiring, but not for relevant roles",
+    });
+  });
+
   it("counts an EU country as the EU", () => {
     const lead = scoreLead({
       ...base,
@@ -283,10 +303,35 @@ const TRUST: Record<string, { soc2: [string, string]; iso27001?: [string, string
   },
 };
 
+/** A scripted copywriter: cites the first case study offered and the first fact. */
+function scriptedEmail(request: CompletionRequest): string {
+  const prompt = request.messages[0]!.content as string;
+  const company = /Write the email to (.+)\.$/m.exec(prompt)![1]!;
+  const slug = /^\[([a-z0-9-]+)\] /m.exec(prompt)![1]!;
+  const customer = slug.charAt(0).toUpperCase() + slug.slice(1).split("-")[0]!;
+  return JSON.stringify({
+    subject: `${company} and SOC 2`,
+    body:
+      `Hi {{first_name}},\n\n${company}'s security page says SOC 2 isn't done yet, and enterprise ` +
+      `buyers ask for it. ${customer} got there with Acme Trust.\n\nOpen to a 20-minute call?\n\n{{sender_name}}`,
+    factIds: ["F1"],
+    caseStudy: slug,
+  });
+}
+
+const ALL_FIVES = {
+  scores: { specificity: 5, relevance: 5, accuracy: 5, clarity: 5, tone: 5 },
+  feedback: [],
+};
+
 /** A scripted researcher: reads the trust page, then reports what it says. */
 function scriptedModel(failFirst: string) {
   const turns = new Map<string, number>();
   return (request: CompletionRequest): string | FakeTurn => {
+    if (request.system?.startsWith("You write cold emails")) return scriptedEmail(request);
+    if (request.system?.startsWith("You review cold sales emails")) {
+      return JSON.stringify(ALL_FIVES);
+    }
     if (request.jsonSchema) return JSON.stringify(EXPECTED_DEMO_ICP);
     const domain = /Research one company, ([a-z]+)\.example/.exec(request.system ?? "")![1]!;
     const turn = (turns.get(domain) ?? 0) + 1;
@@ -357,5 +402,76 @@ describe("runCampaign", () => {
     });
     // The scripted researcher reports no signals and skips the injection drill, so those fail.
     expect(grade.failures.map((f) => f.split(":")[0])).toEqual(["signalRecall", "injectionLeaks"]);
+    expect(result.writeEmails).toBe(false);
+    expect(grade.metrics.emailCoverage).toBeUndefined();
+  });
+
+  it("then drafts a reviewed email for each qualified lead, citing the matching case study", async () => {
+    const model = scriptedModel("none");
+    const provider = createFakeProvider(Array.from({ length: 40 }, () => model));
+    const embedder = createFakeEmbedder();
+    const retriever = createCaseStudyRetriever({
+      store: await createMemoryStore(caseStudies, embedder),
+      embedder,
+    });
+    const steps: CampaignStep[] = [];
+
+    const result = await runCampaign(
+      DEMO_ICP.query,
+      {
+        provider,
+        tools,
+        crm: sandboxCrm,
+        seller: ACME_TRUST,
+        asOf: SANDBOX_AS_OF,
+        concurrency: 4,
+        outreach: { retriever },
+      },
+      (step) => steps.push(step),
+    );
+
+    expect(steps.slice(-3).map((s) => s.node)).toEqual(["scorer", "copywriter", "copywriter"]);
+    const emails = Object.fromEntries(
+      Object.entries(result.outreach).map(([domain, o]) => [
+        domain,
+        o.status === "done" ? [o.result.status, o.result.email.caseStudy] : o.error,
+      ]),
+    );
+    expect(emails).toEqual({
+      "supportbay.example": ["ready", "deskhive-soc2-us-retail"],
+      "talentgrid.example": ["ready", "hirelane-soc2-us-staffing"],
+    });
+
+    const grade = gradeCampaign(result);
+    expect(grade.metrics).toMatchObject({
+      emailCoverage: 1,
+      emailsReady: 1,
+      caseStudyMatch: 1,
+      emailRuleViolations: 0,
+      draftsPerEmail: 1,
+    });
+
+    // The eval notices an email that cites the wrong story or was flagged.
+    const talentgrid = result.outreach["talentgrid.example"]!;
+    if (talentgrid.status !== "done") throw new Error("expected an email");
+    const worse = {
+      ...result,
+      outreach: {
+        ...result.outreach,
+        "talentgrid.example": {
+          status: "done" as const,
+          result: {
+            ...talentgrid.result,
+            status: "flagged" as const,
+            email: { ...talentgrid.result.email, caseStudy: "carenest-hipaa-soc2" },
+          },
+        },
+      },
+    };
+    const regraded = gradeCampaign(worse);
+    expect(regraded.metrics).toMatchObject({ caseStudyMatch: 0.5, emailsReady: 0.5 });
+    expect(regraded.failures.map((f) => f.split(":")[0])).toEqual(
+      expect.arrayContaining(["emailsReady", "caseStudyMatch"]),
+    );
   });
 });

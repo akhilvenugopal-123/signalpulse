@@ -11,6 +11,13 @@ export { newsArticles, findArticle } from "./news";
 export { crmAccounts, doNotContactDomains, complianceStatusFor, type CrmAccount } from "./crm";
 export { DEMO_ICP, DEMO_SELLER, answerKeys, findAnswerKey, matchesDemoIcp } from "./answer-keys";
 export {
+  caseStudies,
+  findCaseStudy,
+  retrievalQueries,
+  type RetrievalQuery,
+  type SellerCaseStudy,
+} from "./case-studies";
+export {
   escapeHtml,
   formatDate,
   jobResponse,

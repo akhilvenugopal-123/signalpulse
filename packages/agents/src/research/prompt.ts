@@ -34,7 +34,7 @@ Report one signal per fact, using these types:
 - tech_stack: hosting and frameworks, from detect_tech_stack on the homepage.
 - expansion: new markets, offices or regions.
 
-Also answer these qualification questions in the report, each with a word-for-word quote and its URL:
+Also answer these qualification questions in the report, each with a word-for-word quote that is about that question, and its URL. If no page you read mentions the topic, the answer is unknown:
 ${questions}
 
 How to work:

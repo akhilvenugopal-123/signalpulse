@@ -127,12 +127,12 @@ export function scoreLead(input: {
           }),
   });
 
-  // Hiring for the roles that signal the seller's product.
+  // Hiring for the roles that signal the seller's product. Matched in the quote from the page,
+  // not the model's summary: a summary like "no security or compliance roles" contains the very
+  // words being looked for.
   const hiring = signals.filter((s) => s.type === "hiring");
   const relevant = hiring.find((s) =>
-    seller.relevantHiring.some((word) =>
-      `${s.summary} ${s.evidence}`.toLowerCase().includes(word.toLowerCase()),
-    ),
+    seller.relevantHiring.some((word) => s.evidence.toLowerCase().includes(word.toLowerCase())),
   );
   items.push({
     id: "hiring",
