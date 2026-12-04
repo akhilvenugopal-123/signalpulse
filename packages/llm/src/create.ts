@@ -1,6 +1,7 @@
 import { loadLLMConfig, type LLMConfig } from "./config";
 import { createGeminiProvider } from "./providers/gemini";
 import { createOllamaProvider } from "./providers/ollama";
+import { withRateLimit } from "./rate-limit";
 import { withRetry, type RetryOptions } from "./retry";
 import type { LLMProvider, ProviderId } from "./types";
 
@@ -14,9 +15,12 @@ export function createProvider(
   config: LLMConfig,
   options: CreateProviderOptions = {},
 ): LLMProvider {
+  // Paced first, then retried: every attempt, retries included, goes through the limiter.
   const provider =
     config.provider === "gemini"
-      ? createGeminiProvider({ apiKey: config.apiKey, models: config.models })
+      ? withRateLimit(createGeminiProvider({ apiKey: config.apiKey, models: config.models }), {
+          requestsPerMinute: config.requestsPerMinute,
+        })
       : createOllamaProvider({
           host: config.host,
           models: config.models,

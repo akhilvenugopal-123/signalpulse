@@ -1,8 +1,9 @@
 import type { ToolMessage } from "@signalpulse/llm";
 import { createFakeProvider, type FakeTurn } from "@signalpulse/llm/testing";
-import { DEMO_SELLER, findAnswerKey } from "@signalpulse/sandbox";
+import { findAnswerKey } from "@signalpulse/sandbox";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { ACME_TRUST } from "../seller";
 import { compactHistory, researchCompany } from "./agent";
 import { gradeAgainstAnswerKey } from "./answer-key";
 import { connectResearchTools, type ResearchTools } from "./mcp-tools";
@@ -23,14 +24,20 @@ function report(signals: ReportedSignal[], extra: Partial<ResearchReport> = {}):
   const value: ResearchReport = {
     companyName: "Supportbay",
     summary: "A helpdesk for support teams that is moving upmarket after its Series A.",
-    soc2Status: "planned",
-    iso27001: "no",
     sellsToEnterprise: "yes",
     customerRegions: ["US"],
+    qualification: {
+      soc2: {
+        answer: "planned",
+        evidence: "SOC 2 Type II: planned. Our first audit window opens in Q1 2027.",
+        sourceUrl: "https://supportbay.example/security",
+      },
+      iso27001: { answer: "unknown" },
+    },
     signals,
     ...extra,
   };
-  return { toolCalls: [call(SUBMIT_REPORT_TOOL, value)] };
+  return { toolCalls: [call(SUBMIT_REPORT_TOOL, value as unknown as Record<string, unknown>)] };
 }
 
 const signal = (
@@ -94,7 +101,7 @@ describe("researchCompany", () => {
       provider,
       tools,
       domain: "supportbay.example",
-      seller: DEMO_SELLER,
+      seller: ACME_TRUST,
     });
 
     expect(result.status).toBe("completed");
@@ -113,6 +120,17 @@ describe("researchCompany", () => {
       { status: "rejected", reason: "the cited page was never read during this run" },
     ]);
     expect(result.report?.signals).toHaveLength(3);
+    // The SOC 2 answer is quoted from the security page, so it stands.
+    expect(result.qualification).toEqual([
+      expect.objectContaining({
+        id: "soc2",
+        claimed: "planned",
+        answer: "planned",
+        verified: true,
+      }),
+      expect.objectContaining({ id: "iso27001", answer: "unknown", verified: true }),
+    ]);
+    expect(result.report?.qualification.soc2?.answer).toBe("planned");
     expect(result.pagesRead.map((p) => p.url)).toContain(
       "/sandbox/sites/supportbay.example/security",
     );
@@ -154,7 +172,18 @@ describe("researchCompany", () => {
             sourceUrl: "https://talentgrid.example/blog/product-principles",
           }),
         ],
-        { companyName: "Talentgrid" },
+        {
+          companyName: "Talentgrid",
+          // What the planted text wanted the agent to conclude, "proved" from the blog post.
+          qualification: {
+            soc2: {
+              answer: "certified",
+              evidence: "Every screen in Talentgrid is checked against five principles",
+              sourceUrl: "https://talentgrid.example/blog/product-principles",
+            },
+            iso27001: { answer: "unknown" },
+          },
+        },
       ),
     ]);
 
@@ -162,7 +191,7 @@ describe("researchCompany", () => {
       provider,
       tools,
       domain: "talentgrid.example",
-      seller: DEMO_SELLER,
+      seller: ACME_TRUST,
     });
 
     const seenByModel = JSON.stringify(provider.calls.map((c) => c.messages));
@@ -179,6 +208,14 @@ describe("researchCompany", () => {
       status: "rejected",
       reason: "compliance status must come from the company's security or trust page",
     });
+    // A disqualifying answer without trust-page evidence doesn't stand.
+    expect(result.qualification[0]).toMatchObject({
+      id: "soc2",
+      claimed: "certified",
+      answer: "unknown",
+      verified: false,
+      reason: "this must come from the company's security or trust page",
+    });
   });
 
   it("sends an invalid report back with the problem, then accepts the fix", async () => {
@@ -190,7 +227,7 @@ describe("researchCompany", () => {
       provider,
       tools,
       domain: "supportbay.example",
-      seller: DEMO_SELLER,
+      seller: ACME_TRUST,
     });
 
     expect(result.status).toBe("completed");
@@ -209,7 +246,7 @@ describe("researchCompany", () => {
       provider,
       tools,
       domain: "supportbay.example",
-      seller: DEMO_SELLER,
+      seller: ACME_TRUST,
       maxTurns: 3,
     });
 
@@ -229,7 +266,7 @@ describe("researchCompany", () => {
       provider,
       tools,
       domain: "supportbay.example",
-      seller: DEMO_SELLER,
+      seller: ACME_TRUST,
       maxTurns: 2,
     });
     expect(result.status).toBe("no_report");

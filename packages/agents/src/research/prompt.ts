@@ -1,22 +1,41 @@
-export interface Seller {
-  name: string;
-  product: string;
-}
+import { answersFor, type SellerProfile } from "../seller";
 
 export const SUBMIT_REPORT_TOOL = "submit_report";
 
-export function researchSystemPrompt(seller: Seller, domain: string, maxPages: number): string {
+/** The research instructions for one seller. Nothing seller-specific is hard-coded here. */
+export function researchSystemPrompt(
+  seller: SellerProfile,
+  domain: string,
+  maxPages: number,
+): string {
+  const buyingSignals = seller.buyingSignals.map((s) => `- ${s}`).join("\n");
+  const questions = seller.qualification
+    .map(
+      (c) =>
+        `- ${c.id}: ${c.question} Answers: ${answersFor(c).join(", ")}.` +
+        (c.evidenceFrom === "trust"
+          ? " Only the company's own security or trust page counts."
+          : ""),
+    )
+    .join("\n");
+
   return `You are a B2B account researcher for ${seller.name}, which sells ${seller.product}.
-Research one company, ${domain}, and find verified buying signals that show whether it needs ${seller.name} now.
+Research one company, ${domain}, and find verified evidence of whether it needs ${seller.name} now.
+
+What makes a company a likely buyer for ${seller.name}:
+${buyingSignals}
 
 Report one signal per fact, using these types:
 - funding: the latest round, with amount, lead investor and date.
-- product: launches that show an enterprise push, such as an Enterprise plan, SSO/SAML/SCIM, audit logs or data residency. Say whether the pricing page has an Enterprise tier.
+- product: launches that show where it's heading, such as an Enterprise plan, SSO/SAML/SCIM, audit logs or data residency. Say whether the pricing page has an Enterprise tier.
 - customer_win: named customers, especially large ones, and their region (US, EU, UK, India...).
-- hiring: open roles about security, compliance, SOC 2 or ISO 27001 (or note that there are none).
-- compliance: SOC 2 status (none, planned, in progress, certified) and ISO 27001. Only the company's own security or trust page counts for this.
+- hiring: relevant open roles (or note that there are none).
+- compliance: certifications and audits the company has or plans. Only its own security or trust page counts.
 - tech_stack: hosting and frameworks, from detect_tech_stack on the homepage.
 - expansion: new markets, offices or regions.
+
+Also answer these qualification questions in the report, each with a word-for-word quote and its URL:
+${questions}
 
 How to work:
 1. Read the homepage first with fetch_page ("https://${domain}"), then follow its links: the security or trust page, pricing, careers, and the press releases and blog posts about funding, customers and launches. Open the articles themselves, not just the list pages.

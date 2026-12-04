@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_GEMINI_RPM,
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_CONTEXT_LENGTH,
   DEFAULT_OLLAMA_HOST,
@@ -22,6 +23,7 @@ describe("loadLLMConfig", () => {
       provider: "gemini",
       apiKey: "test-key",
       models: DEFAULT_MODELS.gemini,
+      requestsPerMinute: DEFAULT_GEMINI_RPM,
     });
   });
 

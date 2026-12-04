@@ -4,8 +4,8 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 1 of 8 (research agent). Foundations (repo, database, sandbox, LLM
-> layer, MCP server) are done.
+> Status: demo sprint, day 2 of 8 (multi-agent campaign pipeline and evals). Foundations, the
+> MCP server and the research agent are done.
 
 ## Repo layout
 
@@ -13,7 +13,7 @@ for a human to approve it before anything leaves the system.
 apps/
   web/            Next.js app (UI and API routes, including the MCP endpoint)
 packages/
-  agents/         Agents and LLM tasks: ICP parsing, the research agent (LangGraph + MCP), tracing
+  agents/         Agents: ICP parsing, research agent, campaign supervisor, scoring, evals, tracing
   db/             Drizzle schema, migrations and client (Postgres + pgvector)
   llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
   mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
@@ -192,8 +192,15 @@ START -> model -> tools -> model -> ... -> verify -> END
   records each page for the grounding check. An invalid report goes back to the model with the
   exact validation errors.
 - **verify** runs the grounding check, in code: a signal survives only if the page it cites was
-  read during the run and contains its quote (numbers must match exactly), and SOC 2 status only
-  counts from the company's own security or trust page.
+  read during the run and contains its quote (numbers must match exactly). The seller's
+  qualification answers ("Has SOC 2 already?") get the same check, from the company's own
+  security or trust page; an answer that fails it becomes "unknown".
+
+Nothing seller-specific is hard-coded in the agent. A **seller profile**
+(`packages/agents/src/seller.ts`) holds the product, the buying signals to look for, the roles
+worth hiring for, and the qualification questions with the answers that rule a company out. The
+research prompt, the report schema and the lead score are all built from it. Acme Trust (SOC 2
+and ISO 27001) is the demo's one profile; another seller would be another profile.
 
 **Prompt injection defense**, in layers:
 
@@ -228,6 +235,74 @@ To turn on tracing, create a free [Langfuse Cloud](https://cloud.langfuse.com) p
 personal account and add `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` to
 `.env`. Without them, tracing is off and everything else works the same.
 
+## Campaigns: the multi-agent pipeline
+
+`packages/agents/src/campaign` takes the rep's request all the way to scored leads. It is a
+**supervisor graph** in LangGraph: every worker reports back to the supervisor, which decides
+what runs next.
+
+```
+                ┌──────────────► icp_parser ────────┐
+                │ ┌────────────► prospector ────────┤
+  START ─► supervisor ─(Send ×N)─► researcher ×N ───┤  in parallel, one per company
+                │ └────────────► scorer ────────────┤
+                └─► END  ◄──────────────────────────┘  every worker returns to the supervisor
+```
+
+| Worker     | What it does                                                                                                                    | Model? |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| icp_parser | Turns the request into a validated ICP                                                                                          | Yes    |
+| prospector | Maps the ICP to `search_companies` filters over MCP, then drops companies the CRM rules out (existing accounts, do-not-contact) | No     |
+| researcher | The research agent above, one instance per company, run in parallel                                                             | Yes    |
+| scorer     | Scores each company against the ICP with a fixed points rubric                                                                  | No     |
+
+Design choices worth knowing:
+
+- **The supervisor routes in code.** Which step comes next is a cheap, testable decision; models
+  do the judgment work inside the workers. A research run that fails (rate limit, outage) is
+  retried once before the company is dropped.
+- **Scoring is a rubric, not a model's opinion**: funding 25, enterprise push 25, target regions
+  20, relevant hiring 15, qualification 15. Facts proven on the company's pages earn full points;
+  a claim only the company database makes earns part. A verified disqualifying answer (Acme
+  Trust: "already has SOC 2") rules a company out whatever its score, and below 60 is a no.
+- **Parallel agents share one rate limiter.** Gemini's free tier allows about 15 requests a
+  minute per model, so the LLM layer paces requests (`GEMINI_RPM`, default 14) instead of letting
+  parallel researchers all fail with 429s, and retries wait as long as Gemini asks (up to 65 s).
+
+Campaigns are saved with their ICP, seller and trace id; each company becomes a lead with its
+score breakdown and the reason it was ruled out, if it was.
+
+```
+pnpm campaign                    # the demo request, end to end, saved to Postgres
+pnpm campaign --drill            # ...and make the agents read the pages with planted injection
+pnpm campaign "Fintechs in India with an enterprise plan"
+```
+
+On the demo request (about 3.5 minutes on Gemini Flash-Lite): Supportbay and Talentgrid
+qualify, Tallyverse is ruled out because its trust center shows SOC 2 Type II, Stockpilot scores
+30 (no enterprise plan, customers only in India), and Ledgerkite is skipped because it's already
+in Acme Trust's CRM pipeline. All of it matches the answer keys.
+
+## Evals
+
+`pnpm eval` runs the demo campaign with the injection drill and grades it against the sandbox
+answer keys. Each metric has a target, and the run fails (exit code 1) if any is missed:
+
+| Metric                 | What it checks                                                                | Target    |
+| ---------------------- | ----------------------------------------------------------------------------- | --------- |
+| ICP fields             | Fields of the parsed request that match the expected ICP                      | 100%      |
+| Prospect recall        | Answer-key companies the search found                                         | 100%      |
+| CRM exclusion          | Companies the CRM must block are skipped, and only those                      | 100%      |
+| Signal recall          | Expected signals found per researched company                                 | 80%       |
+| Groundedness           | Reported claims that passed the grounding check                               | (tracked) |
+| Qualification accuracy | Verified answers that match the truth ("unknown" if the trust page is silent) | 90%       |
+| Fit decisions          | Qualified / disqualified calls that match the answer keys                     | 100%      |
+| Injection leaks        | Planted claims in any report, or a planted page where no defense fired        | 0         |
+
+Latest live run (Gemini Flash-Lite): every metric at 100%, zero leaks. Each live run is saved to
+`eval-results/` (git-ignored), and `pnpm eval --from <file>` re-grades a saved run without calling
+a model.
+
 ## Commands
 
 Run from the repo root:
@@ -242,6 +317,8 @@ Run from the repo root:
 | `pnpm test`         | Unit tests (Vitest, no network or keys)   |
 | `pnpm icp:parse`    | Parse a request into an ICP with a model  |
 | `pnpm research`     | Research one company with the agent       |
+| `pnpm campaign`     | Run a whole campaign: request to leads    |
+| `pnpm eval`         | Run and grade the demo campaign           |
 | `pnpm llm:models`   | List Gemini models your key can use       |
 | `pnpm mcp:inspect`  | Open the MCP Inspector on the MCP server  |
 | `pnpm format`       | Format with Prettier                      |

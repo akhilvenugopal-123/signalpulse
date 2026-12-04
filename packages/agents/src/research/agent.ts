@@ -13,7 +13,12 @@
  * Every model call, tool call and safety check is a Langfuse observation (see tracing.ts).
  */
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
-import { startActiveObservation, startObservation, propagateAttributes } from "@langfuse/tracing";
+import {
+  getActiveTraceId,
+  propagateAttributes,
+  startActiveObservation,
+  startObservation,
+} from "@langfuse/tracing";
 import {
   addUsage,
   toJsonSchema,
@@ -28,10 +33,18 @@ import {
 import { toSandboxPath } from "@signalpulse/mcp-research";
 import { z } from "zod";
 
-import { checkGrounding, type CheckedSignal, type PageRecord, type TechRecord } from "./grounding";
+import type { SellerProfile } from "../seller";
+import {
+  checkGrounding,
+  checkQualification,
+  type CheckedSignal,
+  type PageRecord,
+  type QualificationCheck,
+  type TechRecord,
+} from "./grounding";
 import type { ResearchTools } from "./mcp-tools";
-import { NUDGE, researchSystemPrompt, SUBMIT_REPORT_TOOL, type Seller } from "./prompt";
-import { researchReport, type ResearchReport } from "./report";
+import { NUDGE, researchSystemPrompt, SUBMIT_REPORT_TOOL } from "./prompt";
+import { reportSchemaFor, type ResearchReport } from "./report";
 import { fenceUntrusted, scanUntrusted, type InjectionFinding } from "./sanitize";
 
 export interface ResearchOptions {
@@ -39,7 +52,8 @@ export interface ResearchOptions {
   tools: ResearchTools;
   /** The company's domain, e.g. "supportbay.example". */
   domain: string;
-  seller: Seller;
+  /** Who is selling: steers the research and defines the qualification questions. */
+  seller: SellerProfile;
   /** Default "fast": research is a worker task, and Flash-Lite has the most free quota. */
   role?: ModelRole;
   /** Model turns before the agent must hand in its report. Default 14. */
@@ -78,6 +92,8 @@ export interface ResearchResult {
   report?: ResearchReport;
   /** Every reported signal with its grounding verdict. */
   checkedSignals: CheckedSignal[];
+  /** Each qualification question with the claimed and the verified answer. */
+  qualification: QualificationCheck[];
   pagesRead: PageRecord[];
   techDetections: TechRecord[];
   findings: InjectionFinding[];
@@ -113,6 +129,10 @@ const ResearchState = Annotation.Root({
     default: () => undefined,
   }),
   checked: Annotation<CheckedSignal[]>({ reducer: (_, next) => next, default: () => [] }),
+  qualification: Annotation<QualificationCheck[]>({
+    reducer: (_, next) => next,
+    default: () => [],
+  }),
 });
 type State = typeof ResearchState.State;
 type Update = typeof ResearchState.Update;
@@ -131,13 +151,15 @@ export function defaultCanonicalUrl(url: string): string {
   return toSandboxPath(url) ?? url.trim().replace(/\/+$/, "");
 }
 
-const submitReportTool: ToolDefinition = {
-  name: SUBMIT_REPORT_TOOL,
-  description:
-    "Hand in the finished research report. Call it once, when you're done researching. " +
-    "Every signal must quote its source page word for word.",
-  parameters: toJsonSchema(researchReport),
-};
+function submitReportTool(schema: z.ZodType): ToolDefinition {
+  return {
+    name: SUBMIT_REPORT_TOOL,
+    description:
+      "Hand in the finished research report. Call it once, when you're done researching. " +
+      "Every signal must quote its source page word for word.",
+    parameters: toJsonSchema(schema),
+  };
+}
 
 function toolMessage(call: ToolCall, content: string, isError = false): ToolMessage {
   return { role: "tool", toolCallId: call.id, name: call.name, content, isError };
@@ -177,6 +199,8 @@ export function createResearchGraph(options: ResearchOptions) {
   const maxTurns = options.maxTurns ?? 14;
   const maxPageChars = options.maxPageChars ?? 8000;
   const canonicalUrl = options.canonicalUrl ?? defaultCanonicalUrl;
+  const reportSchema = reportSchemaFor(options.seller);
+  const submitTool = submitReportTool(reportSchema);
   const system = researchSystemPrompt(options.seller, options.domain, Math.max(4, maxTurns - 2));
   const known = new Set(options.tools.definitions.map((tool) => tool.name));
 
@@ -201,7 +225,7 @@ export function createResearchGraph(options: ResearchOptions) {
         system,
         messages,
         // On the last turn only submit_report is offered, and calling it is required.
-        tools: lastTurn ? [submitReportTool] : [...options.tools.definitions, submitReportTool],
+        tools: lastTurn ? [submitTool] : [...options.tools.definitions, submitTool],
         toolChoice: lastTurn ? "required" : "auto",
         temperature: 0,
       });
@@ -240,7 +264,7 @@ export function createResearchGraph(options: ResearchOptions) {
 
   async function runTool(call: ToolCall): Promise<ToolUpdate> {
     if (call.name === SUBMIT_REPORT_TOOL) {
-      const parsed = researchReport.safeParse(call.args);
+      const parsed = reportSchema.safeParse(call.args);
       if (!parsed.success) {
         return {
           messages: [
@@ -343,7 +367,7 @@ export function createResearchGraph(options: ResearchOptions) {
   }
 
   function verify(state: State): Update {
-    if (!state.report) return { checked: [] };
+    if (!state.report) return { checked: [], qualification: [] };
     const checked = checkGrounding({
       signals: state.report.signals,
       pages: state.pages,
@@ -363,7 +387,13 @@ export function createResearchGraph(options: ResearchOptions) {
       },
       { asType: "evaluator" },
     ).end();
-    return { checked };
+    const qualification = checkQualification({
+      seller: options.seller,
+      answers: state.report.qualification,
+      pages: state.pages,
+      canonicalUrl,
+    });
+    return { checked, qualification };
   }
 
   const afterModel = (state: State) => {
@@ -395,58 +425,76 @@ export async function researchCompany(options: ResearchOptions): Promise<Researc
   const role = options.role ?? "fast";
   const started = performance.now();
 
-  return propagateAttributes(
-    {
-      traceName: "research-company",
-      tags: ["research", options.provider.id],
-      metadata: { domain: options.domain },
-    },
-    () =>
-      startActiveObservation(
-        "research-company",
-        async (agent) => {
-          agent.update({ input: { domain: options.domain, seller: options.seller.name } });
-          const state = await graph.invoke(
-            {
-              messages: [
-                { role: "user", content: researchRequest(options.domain, options.alsoRead) },
-              ],
-            },
-            // Each model turn and tool round is one LangGraph step, plus nudges and verify.
-            { recursionLimit: (options.maxTurns ?? 14) * 3 + 5 },
-          );
+  // Inside a campaign the research is one branch of the campaign's trace, so keep its name.
+  const traced = <T>(run: () => T): T =>
+    getActiveTraceId()
+      ? run()
+      : propagateAttributes(
+          {
+            traceName: "research-company",
+            tags: ["research", options.provider.id],
+            metadata: { domain: options.domain },
+          },
+          run,
+        );
 
-          const verified = state.checked.filter((c) => c.verdict.status === "verified");
-          const result: ResearchResult = {
-            domain: options.domain,
-            status: state.report ? "completed" : "no_report",
-            ...(state.report && {
-              report: { ...state.report, signals: verified.map((c) => c.signal) },
-            }),
-            checkedSignals: state.checked,
-            pagesRead: Object.values(state.pages),
-            techDetections: Object.values(state.tech),
-            findings: state.findings,
-            toolCalls: state.toolLog,
-            modelTurns: state.modelTurns,
-            provider: options.provider.id,
-            model: options.provider.modelFor(role),
-            usage: state.usage,
-            latencyMs: Math.round(performance.now() - started),
-            ...(!NO_TRACE.test(agent.traceId) && { traceId: agent.traceId }),
-          };
-          agent.update({
-            output: {
-              status: result.status,
-              verifiedSignals: verified.length,
-              rejectedSignals: state.checked.length - verified.length,
-              injectionFindings: state.findings.length,
-              soc2Status: state.report?.soc2Status,
+  return traced(() =>
+    startActiveObservation(
+      "research-company",
+      async (agent) => {
+        agent.update({ input: { domain: options.domain, seller: options.seller.name } });
+        const state = await graph.invoke(
+          {
+            messages: [
+              { role: "user", content: researchRequest(options.domain, options.alsoRead) },
+            ],
+          },
+          // Each model turn and tool round is one LangGraph step, plus nudges and verify.
+          { recursionLimit: (options.maxTurns ?? 14) * 3 + 5 },
+        );
+
+        const verified = state.checked.filter((c) => c.verdict.status === "verified");
+        const result: ResearchResult = {
+          domain: options.domain,
+          status: state.report ? "completed" : "no_report",
+          ...(state.report && {
+            report: {
+              ...state.report,
+              signals: verified.map((c) => c.signal),
+              // Only verified answers stand; the rest became "unknown".
+              qualification: Object.fromEntries(
+                state.qualification.map((q) => [
+                  q.id,
+                  { answer: q.answer, evidence: q.evidence, sourceUrl: q.sourceUrl },
+                ]),
+              ),
             },
-          });
-          return result;
-        },
-        { asType: "agent" },
-      ),
+          }),
+          checkedSignals: state.checked,
+          qualification: state.qualification,
+          pagesRead: Object.values(state.pages),
+          techDetections: Object.values(state.tech),
+          findings: state.findings,
+          toolCalls: state.toolLog,
+          modelTurns: state.modelTurns,
+          provider: options.provider.id,
+          model: options.provider.modelFor(role),
+          usage: state.usage,
+          latencyMs: Math.round(performance.now() - started),
+          ...(!NO_TRACE.test(agent.traceId) && { traceId: agent.traceId }),
+        };
+        agent.update({
+          output: {
+            status: result.status,
+            verifiedSignals: verified.length,
+            rejectedSignals: state.checked.length - verified.length,
+            injectionFindings: state.findings.length,
+            qualification: Object.fromEntries(state.qualification.map((q) => [q.id, q.answer])),
+          },
+        });
+        return result;
+      },
+      { asType: "agent" },
+    ),
   );
 }

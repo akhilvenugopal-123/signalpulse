@@ -1,4 +1,5 @@
 import type { Icp } from "./schema";
+import { normalizeRegions } from "../regions";
 
 /**
  * What a correct parse of the demo request (DEMO_ICP.query in @signalpulse/sandbox) looks like:
@@ -29,29 +30,8 @@ export interface FieldCheck {
   actual: unknown;
 }
 
-const REGION_ALIASES: Record<string, string> = {
-  "united states": "US",
-  usa: "US",
-  "u.s.": "US",
-  america: "US",
-  europe: "EU",
-  "european union": "EU",
-  "united kingdom": "UK",
-  britain: "UK",
-  "southeast asia": "SEA",
-  "south east asia": "SEA",
-};
-
 function normalizeText(value: string | null): string | null {
   return value === null ? null : value.toLowerCase().replace(/\s+/g, " ").trim();
-}
-
-function normalizeRegions(regions: string[]): string[] {
-  const codes = regions.map((region) => {
-    const key = region.toLowerCase().trim();
-    return REGION_ALIASES[key] ?? region.trim().toUpperCase();
-  });
-  return [...new Set(codes)].sort();
 }
 
 /** Text fields pass when the expected words appear, so "B2B SaaS companies" still matches. */

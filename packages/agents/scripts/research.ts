@@ -25,12 +25,13 @@ import {
   type ProviderId,
 } from "@signalpulse/llm";
 import { loadRootEnv } from "@signalpulse/llm/env";
-import { DEMO_SELLER, findAnswerKey, findCompanyByDomain } from "@signalpulse/sandbox";
+import { findAnswerKey, findCompanyByDomain } from "@signalpulse/sandbox";
 
 import { researchCompany } from "../src/research/agent";
 import { gradeAgainstAnswerKey } from "../src/research/answer-key";
 import { connectResearchTools } from "../src/research/mcp-tools";
 import { saveResearch } from "../src/research/persist";
+import { ACME_TRUST } from "../src/seller";
 import { initTracing } from "../src/tracing";
 
 loadRootEnv();
@@ -84,7 +85,7 @@ try {
     provider,
     tools,
     domain,
-    seller: DEMO_SELLER,
+    seller: ACME_TRUST,
     role,
     maxTurns: values["max-turns"] ? Number(values["max-turns"]) : undefined,
     alsoRead: values.read,
@@ -106,8 +107,12 @@ try {
     const r = result.report;
     console.log(`\n${r.companyName}: ${r.summary}`);
     console.log(
-      `SOC 2: ${r.soc2Status} · ISO 27001: ${r.iso27001} · enterprise: ${r.sellsToEnterprise} · regions: ${r.customerRegions.join(", ") || "none named"}`,
+      `Enterprise: ${r.sellsToEnterprise} · customer regions: ${r.customerRegions.join(", ") || "none named"}`,
     );
+    for (const q of result.qualification) {
+      const note = q.verified ? "" : ` (claimed ${q.claimed}, downgraded: ${q.reason})`;
+      console.log(`${q.question} ${q.answer}${note}`);
+    }
     console.log("\nSignals:");
     for (const c of result.checkedSignals) {
       const ok = c.verdict.status === "verified";

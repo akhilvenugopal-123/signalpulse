@@ -11,7 +11,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "parse-icp": "tsx scripts/parse-icp.ts",
-    "research": "tsx scripts/research.ts"
+    "research": "tsx scripts/research.ts",
+    "campaign": "tsx scripts/campaign.ts",
+    "eval": "tsx scripts/eval.ts"
   },
   "dependencies": {
     "@langchain/core": "1.5.0",
@@ -26,10 +28,10 @@
     "@signalpulse/db": "workspace:*",
     "@signalpulse/llm": "workspace:*",
     "@signalpulse/mcp-research": "workspace:*",
+    "@signalpulse/sandbox": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@signalpulse/sandbox": "workspace:*",
     "@types/node": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",

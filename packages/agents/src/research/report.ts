@@ -1,15 +1,18 @@
 /**
  * What the research agent hands in through its submit_report tool. Every signal carries a quote
- * and the URL it came from, so the grounding check (grounding.ts) can verify it mechanically.
+ * and the URL it came from, and so does every qualification answer, so the grounding check
+ * (grounding.ts) can verify them mechanically.
+ *
+ * The qualification part depends on the seller (see seller.ts), so the schema is built per
+ * seller: Acme Trust's report asks about SOC 2 and ISO 27001, another seller's about other things.
  */
 import { signalTypeEnum } from "@signalpulse/db";
 import { z } from "zod";
 
+import { answersFor, type SellerProfile } from "../seller";
+
 export const SIGNAL_TYPES = signalTypeEnum.enumValues;
 export type SignalType = (typeof SIGNAL_TYPES)[number];
-
-export const SOC2_STATUSES = ["none", "planned", "in_progress", "certified", "unknown"] as const;
-export type Soc2Status = (typeof SOC2_STATUSES)[number];
 
 export const reportedSignal = z.object({
   type: z.enum(SIGNAL_TYPES),
@@ -39,24 +42,66 @@ export const reportedSignal = z.object({
 });
 export type ReportedSignal = z.infer<typeof reportedSignal>;
 
-export const researchReport = z.object({
-  companyName: z.string().min(1).max(120),
-  summary: z
-    .string()
-    .min(10)
-    .max(800)
-    .describe("Two or three sentences: what the company does and why SOC 2 matters to it now."),
-  soc2Status: z
-    .enum(SOC2_STATUSES)
-    .describe("From the company's own security or trust page only. unknown if you found none."),
-  iso27001: z.enum(["yes", "no", "unknown"]).describe("ISO 27001 certified, from the trust page."),
-  sellsToEnterprise: z
-    .enum(["yes", "no", "unknown"])
-    .describe("yes if it has an enterprise plan or names large customers."),
-  customerRegions: z
-    .array(z.string())
-    .max(10)
-    .describe('Where its named customers are, e.g. ["India", "US", "EU"].'),
-  signals: z.array(reportedSignal).max(20),
-});
-export type ResearchReport = z.infer<typeof researchReport>;
+export interface QualificationAnswer {
+  answer: string;
+  evidence?: string;
+  sourceUrl?: string;
+}
+
+export interface ResearchReport {
+  companyName: string;
+  summary: string;
+  sellsToEnterprise: "yes" | "no" | "unknown";
+  customerRegions: string[];
+  /** Keyed by criterion id, e.g. { soc2: { answer: "planned", evidence, sourceUrl } }. */
+  qualification: Record<string, QualificationAnswer>;
+  signals: ReportedSignal[];
+}
+
+/** The submit_report schema for one seller. */
+export function reportSchemaFor(seller: SellerProfile): z.ZodType<ResearchReport> {
+  const qualification = z.object(
+    Object.fromEntries(
+      seller.qualification.map((criterion) => [
+        criterion.id,
+        z.object({
+          answer: z
+            .enum(answersFor(criterion))
+            .describe(
+              criterion.question +
+                (criterion.evidenceFrom === "trust"
+                  ? " Only the company's own security or trust page counts."
+                  : "") +
+                " Use unknown if no page you read says.",
+            ),
+          evidence: z
+            .string()
+            .max(600)
+            .optional()
+            .describe("Quote, word for word, from the page that answers it. Omit when unknown."),
+          sourceUrl: z.string().optional().describe("URL of that page. Omit when unknown."),
+        }),
+      ]),
+    ),
+  );
+
+  return z.object({
+    companyName: z.string().min(1).max(120),
+    summary: z
+      .string()
+      .min(10)
+      .max(800)
+      .describe(
+        `Two or three sentences: what the company does and why it needs ${seller.name} now (or not).`,
+      ),
+    sellsToEnterprise: z
+      .enum(["yes", "no", "unknown"])
+      .describe("yes if it has an enterprise plan or names large customers."),
+    customerRegions: z
+      .array(z.string())
+      .max(10)
+      .describe('Where its named customers are, e.g. ["India", "US", "EU"].'),
+    qualification,
+    signals: z.array(reportedSignal).max(20),
+  }) as unknown as z.ZodType<ResearchReport>;
+}

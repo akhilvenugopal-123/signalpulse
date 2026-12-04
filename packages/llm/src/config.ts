@@ -21,8 +21,20 @@ export const DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434";
  */
 export const DEFAULT_OLLAMA_CONTEXT_LENGTH = 16_384;
 
+/**
+ * Requests per minute the Gemini adapter allows itself. The free tier's limit is per model and
+ * around 15 RPM for Flash-Lite; staying just under it means parallel agents wait their turn
+ * instead of failing with 429s. Override with GEMINI_RPM (e.g. on a paid key).
+ */
+export const DEFAULT_GEMINI_RPM = 14;
+
 export type LLMConfig =
-  | { provider: "gemini"; apiKey: string; models: Record<ModelRole, string> }
+  | {
+      provider: "gemini";
+      apiKey: string;
+      models: Record<ModelRole, string>;
+      requestsPerMinute: number;
+    }
   | {
       provider: "ollama";
       host: string;
@@ -43,6 +55,7 @@ function value(env: Env, name: string): string | undefined {
  *   LLM_PROVIDER         gemini | ollama. Default: gemini when GEMINI_API_KEY is set, else ollama.
  *   GEMINI_API_KEY       personal Google AI Studio key
  *   GEMINI_MODEL_FAST    / GEMINI_MODEL_STRONG
+ *   GEMINI_RPM           requests per minute to allow, default 14
  *   OLLAMA_HOST          default http://127.0.0.1:11434
  *   OLLAMA_MODEL_FAST    / OLLAMA_MODEL_STRONG
  *   OLLAMA_NUM_CTX       context window in tokens, default 16384
@@ -64,9 +77,17 @@ export function loadLLMConfig(env: Env = process.env, provider?: ProviderId): LL
           "https://aistudio.google.com/apikey and add GEMINI_API_KEY=... to .env at the repo root.",
       );
     }
+    const rpm = value(env, "GEMINI_RPM");
+    const requestsPerMinute = rpm === undefined ? DEFAULT_GEMINI_RPM : Number(rpm);
+    if (!Number.isFinite(requestsPerMinute) || requestsPerMinute < 1) {
+      throw new Error(
+        `GEMINI_RPM must be a number of requests per minute, at least 1; got "${rpm}".`,
+      );
+    }
     return {
       provider: "gemini",
       apiKey,
+      requestsPerMinute,
       models: {
         fast: value(env, "GEMINI_MODEL_FAST") ?? DEFAULT_MODELS.gemini.fast,
         strong: value(env, "GEMINI_MODEL_STRONG") ?? DEFAULT_MODELS.gemini.strong,
