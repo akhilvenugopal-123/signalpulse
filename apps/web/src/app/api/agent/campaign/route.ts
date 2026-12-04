@@ -3,10 +3,20 @@
  * request as the last user message; the answer is a Server-Sent Events stream of AG-UI events
  * (run lifecycle, subagents, tool calls, state deltas, messages) that the /campaign page, or
  * any AG-UI client, renders live. `forwardedProps.drill: true` turns on the injection drill.
+ *
+ * A run that needs the rep's review ends with an "interrupt" outcome. POST again on the same
+ * threadId with `resume` entries (one per interrupt: approve, with optional edits, or reject)
+ * to continue it: the approved emails are sent and the rest of the run streams as before.
+ * `forwardedProps.reopen: true` on a paused thread shows its board and asks again (the queue).
  */
 import { contentToText } from "@ag-ui/core";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
-import { MAX_REQUEST_LENGTH, sseStream, streamCampaign } from "@signalpulse/agents";
+import {
+  decisionsFromResume,
+  MAX_REQUEST_LENGTH,
+  sseStream,
+  streamCampaign,
+} from "@signalpulse/agents";
 
 import { campaignStreamOptions } from "@/lib/campaign-runtime";
 
@@ -33,9 +43,13 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return problem(400, "Expected an AG-UI RunAgentInput.");
   const input = parsed.data;
 
+  // Resuming a run paused for review: the answers are the resume entries.
+  const resume = input.resume?.length ? decisionsFromResume(input.resume) : undefined;
   const lastUser = input.messages.findLast((message) => message.role === "user");
   const text = lastUser?.role === "user" ? contentToText(lastUser.content).trim() : "";
-  if (!text) return problem(400, "Send the request as a user message.");
+  const props = (input.forwardedProps ?? {}) as { drill?: unknown; reopen?: unknown };
+  const reopen = !resume && props.reopen === true;
+  if (!resume && !reopen && !text) return problem(400, "Send the request as a user message.");
   if (text.length > MAX_REQUEST_LENGTH) {
     return problem(400, `The request is too long (${MAX_REQUEST_LENGTH} characters max).`);
   }
@@ -49,8 +63,10 @@ export async function POST(request: Request): Promise<Response> {
     const options = await campaignStreamOptions({
       threadId: input.threadId,
       runId: input.runId,
-      request: text,
-      drill: (input.forwardedProps as { drill?: unknown } | undefined)?.drill === true,
+      request: text || undefined,
+      resume,
+      reopen,
+      drill: props.drill === true,
       signal: request.signal,
     });
     const events = releaseWhenDone(streamCampaign(options), release);

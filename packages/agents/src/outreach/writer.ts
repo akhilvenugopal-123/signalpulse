@@ -70,6 +70,8 @@ export interface OutreachOptions {
   candidate: Candidate;
   research: ResearchResult;
   maxDrafts?: number;
+  /** How the rep likes emails written (memory/), for the copywriter and the critic. */
+  preferences?: string[];
   /** Called after each step, so a UI can show the email taking shape. */
   onProgress?: (progress: WritingProgress) => void;
 }
@@ -178,15 +180,18 @@ export function createOutreachGraph(
     return { rounds: [round], pending: undefined, usage };
   }
 
-  return new StateGraph(OutreachState)
-    .addNode("retrieve", retrieveNode)
-    .addNode("draft", draftNode)
-    .addNode("review", reviewNode)
-    .addEdge(START, "retrieve")
-    .addEdge("retrieve", "draft")
-    .addEdge("draft", "review")
-    .addConditionalEdges("review", (state) => afterReview(state, maxDrafts), ["draft", END])
-    .compile({ name: "outreach-writer" });
+  return (
+    new StateGraph(OutreachState)
+      .addNode("retrieve", retrieveNode)
+      .addNode("draft", draftNode)
+      .addNode("review", reviewNode)
+      .addEdge(START, "retrieve")
+      .addEdge("retrieve", "draft")
+      .addEdge("draft", "review")
+      .addConditionalEdges("review", (state) => afterReview(state, maxDrafts), ["draft", END])
+      // Runs inside a campaign node: the campaign's checkpoints cover it, so it keeps none of its own.
+      .compile({ name: "outreach-writer", checkpointer: false })
+  );
 }
 
 /** Writes (and reviews) the email for one qualified lead. */
@@ -194,7 +199,13 @@ export async function writeOutreach(options: OutreachOptions): Promise<OutreachR
   const started = performance.now();
   const companyName = options.research.report?.companyName ?? options.candidate.name;
   const facts = leadFacts(options.research);
-  const context = { seller: options.seller, request: options.request, companyName, facts };
+  const context = {
+    seller: options.seller,
+    request: options.request,
+    companyName,
+    facts,
+    preferences: options.preferences,
+  };
   const graph = createOutreachGraph(options, context);
 
   return startActiveObservation(

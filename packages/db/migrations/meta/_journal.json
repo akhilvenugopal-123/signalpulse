@@ -36,6 +36,13 @@
       "when": 1796387033547,
       "tag": "0004_email_drafts",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796405908697,
+      "tag": "0005_hitl_approval_memory",
+      "breakpoints": true
     }
   ]
 }

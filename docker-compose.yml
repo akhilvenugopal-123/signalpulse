@@ -1,4 +1,4 @@
-# Local development services. Start with `pnpm db:up`.
+# Local development services: Postgres and the Mailpit inbox. Start with `pnpm db:up`.
 #
 # Postgres 17 + pgvector matches the hosted database (Neon), so queries,
 # indexes and migrations behave the same locally and in production.
@@ -19,6 +19,17 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # A local fake inbox: catches every email the app sends (nothing leaves the machine) and shows
+  # it at http://localhost:8025. Approved outreach is sent through its HTTP API.
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    container_name: signalpulse-mailpit
+    ports:
+      - "8025:8025" # web UI and HTTP API
+      - "1025:1025" # SMTP
+    environment:
+      MP_MAX_MESSAGES: 500
 
 volumes:
   postgres-data:

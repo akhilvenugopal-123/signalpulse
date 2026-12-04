@@ -7,7 +7,10 @@
  *                 │ ┌────────────► prospector ────────┤
  *   START ─► supervisor ─(Send ×N)─► researcher ×N ───┤ (in parallel, one per company)
  *                 │ ├────────────► scorer ────────────┤
- *                 │ └─(Send ×M)──► copywriter ×M ─────┤ (one per qualified lead)
+ *                 │ ├─(Send ×M)──► copywriter ×M ─────┤ (one per qualified lead)
+ *                 │ ├────────────► approval ──────────┤ (pauses until the rep decides)
+ *                 │ ├────────────► sender ────────────┤ (sends what the rep approved)
+ *                 │ ├────────────► learner ───────────┤ (learns from the rep's edits)
  *                 └─► END  ◄──────────────────────────┘ (each worker returns to supervisor)
  *
  * The supervisor's routing is code, not a model: which step comes next is a cheap, testable
@@ -16,16 +19,23 @@
  * dropped. The copywriter (outreach/writer.ts) is itself a small graph: retrieve case studies,
  * draft, review, rewrite.
  *
+ * With CampaignOptions.review, nothing is sent without the rep (human in the loop): the
+ * approval node calls LangGraph's interrupt(), the checkpointer saves the run, and
+ * resumeCampaign() continues it with the rep's decisions, minutes or days later (review.ts).
+ *
  * Two streams come out of a run: each finished step (LangGraph "updates"), and progress from
  * inside the workers while they run (LangGraph "custom": a worker started, called a tool,
  * finished a draft). The CLI prints them; the AG-UI adapter (agui/) turns them into events.
  */
 import {
   Annotation,
+  Command,
   END,
+  interrupt,
   Send,
   START,
   StateGraph,
+  type BaseCheckpointSaver,
   type LangGraphRunnableConfig,
 } from "@langchain/langgraph";
 import { propagateAttributes, startActiveObservation, startObservation } from "@langfuse/tracing";
@@ -33,6 +43,7 @@ import { addUsage, type LLMProvider, type TokenUsage } from "@signalpulse/llm";
 
 import { parseIcp } from "../icp/parse-icp";
 import type { Icp } from "../icp/schema";
+import { learnPreferences } from "../memory/preferences";
 import { writeOutreach, type OutreachResult, type WritingProgress } from "../outreach/writer";
 import type { CaseStudyRetriever } from "../rag/retriever";
 import { researchCompany, type ResearchOptions, type ResearchResult } from "../research/agent";
@@ -40,6 +51,16 @@ import { observeTools, type ResearchTools, type ToolActivity } from "../research
 import type { SellerProfile } from "../seller";
 import type { Crm } from "./crm";
 import { prospect, type ProspectResult } from "./prospect";
+import {
+  acceptedDecisions,
+  approvalRequest,
+  reviewFeedback,
+  sendApproved,
+  type ApprovalRequest,
+  type ApprovalResponse,
+  type DeliveryOutcome,
+  type ReviewOptions,
+} from "./review";
 import { scoreLead, type LeadAssessment } from "./score";
 
 export type ResearchOutcome =
@@ -64,9 +85,29 @@ export interface CampaignOptions {
   /** Passed to each research agent (turn limits, page sizes, context budget). */
   research?: Pick<ResearchOptions, "role" | "maxTurns" | "maxPageChars" | "contextBudgetChars">;
   /** Draft an email for every qualified lead. Without it the campaign stops at scoring. */
-  outreach?: { retriever: CaseStudyRetriever; maxDrafts?: number };
+  outreach?: {
+    retriever: CaseStudyRetriever;
+    maxDrafts?: number;
+    /** How the rep likes emails written, learned from past reviews (memory/). */
+    preferences?: string[];
+  };
+  /**
+   * Have the rep approve every email before it's sent (needs `checkpointer`). Without it the
+   * campaign ends with the drafts.
+   */
+  review?: ReviewOptions;
+  /** Saves the run's state after every step, so a run paused for review can be resumed. */
+  checkpointer?: BaseCheckpointSaver;
+  /** The run's thread id in the checkpointer. Default: a new one. */
+  threadId?: string;
   /** Stops the run, e.g. when the browser that started it goes away. */
   signal?: AbortSignal;
+}
+
+/** A preference the learner saved after this review. */
+export interface LearnedPreference {
+  id: string;
+  content: string;
 }
 
 export interface CampaignResult {
@@ -82,6 +123,24 @@ export interface CampaignResult {
   writeEmails: boolean;
   /** The email for each qualified lead, by domain (empty when outreach is off). */
   outreach: Record<string, OutreachOutcome>;
+  /** "awaiting_approval": paused until the rep reviews the emails (see `approval`). */
+  status: "completed" | "awaiting_approval";
+  /** Whether the rep reviews the emails before they're sent (CampaignOptions.review). */
+  reviewEmails: boolean;
+  /** What the rep is asked, while the run is paused. */
+  approval?: ApprovalRequest;
+  /** The rep's decisions, once given. */
+  decisions?: ApprovalResponse;
+  /** What happened to each reviewed email. */
+  delivery?: Record<string, DeliveryOutcome>;
+  /** Preferences learned from this review. */
+  learned?: LearnedPreference[];
+  /** Why learning failed (the emails were still sent). */
+  learnError?: string;
+  /** The checkpointer thread, for resuming. */
+  threadId?: string;
+  /** This result comes from resumeCampaign: the rep's decisions were applied. */
+  resumed: boolean;
   usage: TokenUsage;
   latencyMs: number;
   traceId?: string;
@@ -93,15 +152,19 @@ export type CampaignStep =
   | { node: "prospector"; prospect: ProspectResult }
   | { node: "researcher"; domain: string; attempt: number; outcome: ResearchOutcome }
   | { node: "scorer"; leads: LeadAssessment[] }
-  | { node: "copywriter"; domain: string; outcome: OutreachOutcome };
+  | { node: "copywriter"; domain: string; outcome: OutreachOutcome }
+  | { node: "approval"; decisions: ApprovalResponse }
+  | { node: "sender"; delivery: Record<string, DeliveryOutcome> }
+  | { node: "learner"; learned: LearnedPreference[]; error?: string };
 
 /** What a worker reports while it runs (LangGraph's custom stream). */
 export type CampaignProgress =
-  | { kind: "started"; node: "icp_parser" | "prospector" | "scorer" }
+  | { kind: "started"; node: "icp_parser" | "prospector" | "scorer" | "sender" | "learner" }
   | { kind: "started"; node: "researcher"; domain: string; attempt: number }
   | { kind: "started"; node: "copywriter"; domain: string }
   | { kind: "tool"; node: "prospector"; activity: ToolActivity }
   | { kind: "tool"; node: "researcher"; domain: string; attempt: number; activity: ToolActivity }
+  | { kind: "tool"; node: "sender"; domain: string; activity: ToolActivity }
   | { kind: "writing"; domain: string; progress: WritingProgress };
 
 /** Who's watching a run: finished steps, and progress from inside the workers. */
@@ -138,6 +201,24 @@ const CampaignState = Annotation.Root({
     reducer: (a, b) => ({ ...a, ...b }),
     default: () => ({}),
   }),
+  /** Set at the start: whether the rep reviews the emails before anything is sent. */
+  reviewEmails: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
+  decisions: Annotation<ApprovalResponse | undefined>({
+    reducer: (_, next) => next,
+    default: () => undefined,
+  }),
+  delivery: Annotation<Record<string, DeliveryOutcome> | undefined>({
+    reducer: (_, next) => next,
+    default: () => undefined,
+  }),
+  learned: Annotation<LearnedPreference[] | undefined>({
+    reducer: (_, next) => next,
+    default: () => undefined,
+  }),
+  learnError: Annotation<string | undefined>({
+    reducer: (_, next) => next,
+    default: () => undefined,
+  }),
   usage: Annotation<TokenUsage>({
     reducer: addUsage,
     default: () => ({ inputTokens: 0, outputTokens: 0 }),
@@ -157,10 +238,20 @@ interface WritingTask {
   domain: string;
 }
 
+/** The emails that were written, by domain. */
+function writtenEmails(outreach: Record<string, OutreachOutcome>): Record<string, OutreachResult> {
+  return Object.fromEntries(
+    Object.entries(outreach).flatMap(([domain, o]) =>
+      o.status === "done" ? [[domain, o.result]] : [],
+    ),
+  );
+}
+
 /** The supervisor's decision: the next worker(s), or the end. Exported for tests. */
 export function nextStep(
   state: State,
-): "icp_parser" | "prospector" | "scorer" | typeof END | Send[] {
+):
+  "icp_parser" | "prospector" | "scorer" | "approval" | "sender" | "learner" | typeof END | Send[] {
   if (!state.icp) return "icp_parser";
   if (!state.prospect) return "prospector";
   const pending = state.prospect.candidates.filter((candidate) => {
@@ -187,6 +278,12 @@ export function nextStep(
         (lead) => new Send("copywriter", { domain: lead.domain } satisfies WritingTask),
       );
     }
+  }
+  // Human review: wait for the rep, send what they approved, learn from what they changed.
+  if (state.reviewEmails && Object.keys(writtenEmails(state.outreach)).length > 0) {
+    if (!state.decisions) return "approval";
+    if (!state.delivery) return "sender";
+    if (!state.learned) return "learner";
   }
   return END;
 }
@@ -337,6 +434,7 @@ export function createCampaignGraph(options: CampaignOptions) {
         candidate,
         research: research.result,
         maxDrafts: options.outreach.maxDrafts,
+        preferences: options.outreach.preferences,
         onProgress: (progress) => report({ kind: "writing", domain, progress }),
       });
       return { outreach: { [domain]: { status: "done", result } }, usage: result.usage };
@@ -349,6 +447,60 @@ export function createCampaignGraph(options: CampaignOptions) {
           },
         },
       };
+    }
+  }
+
+  /**
+   * Human in the loop: pauses the run until the rep decides about every email. interrupt()
+   * stops the graph here and the checkpointer keeps its state; when the run is resumed with the
+   * rep's decisions, LangGraph runs this node again and interrupt() returns them.
+   */
+  function approvalNode(state: State): Update {
+    const request = approvalRequest(writtenEmails(state.outreach), options.review!.contactFor);
+    const response: unknown = interrupt(request);
+    return { decisions: acceptedDecisions(response, request) };
+  }
+
+  async function senderNode(state: State, config?: LangGraphRunnableConfig): Promise<Update> {
+    const report = reporter(config);
+    report({ kind: "started", node: "sender" });
+    const delivery = await sendApproved({
+      emails: writtenEmails(state.outreach),
+      decisions: state.decisions ?? {},
+      review: options.review!,
+      threadId: config?.configurable?.thread_id as string | undefined,
+      onActivity: (domain, activity) => report({ kind: "tool", node: "sender", domain, activity }),
+    });
+    return { delivery };
+  }
+
+  /** Long-term memory: turns the rep's edits and rejections into preferences for next time. */
+  async function learnerNode(state: State, config?: LangGraphRunnableConfig): Promise<Update> {
+    reporter(config)({ kind: "started", node: "learner" });
+    const store = options.review?.preferences;
+    const feedback = reviewFeedback(writtenEmails(state.outreach), state.decisions ?? {});
+    if (!store || feedback.length === 0) return { learned: [] };
+    try {
+      const known = (await store.recall(options.seller.id, 50)).map((p) => p.content);
+      const { preferences, usage } = await learnPreferences(options.provider, {
+        seller: options.seller,
+        feedback,
+        known,
+      });
+      const saved = await store.remember(
+        options.seller.id,
+        preferences.map((content) => ({
+          content,
+          source: {
+            threadId: config?.configurable?.thread_id,
+            from: feedback.map((f) => ({ domain: f.domain, kind: f.kind })),
+          },
+        })),
+      );
+      return { learned: saved.map(({ id, content }) => ({ id, content })), usage };
+    } catch (error) {
+      // The emails are already sent; a failed lesson mustn't fail the run.
+      return { learned: [], learnError: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -368,6 +520,9 @@ export function createCampaignGraph(options: CampaignOptions) {
     .addNode("researcher", researchNode as unknown as (state: State) => Promise<Update>)
     .addNode("scorer", scoreNode)
     .addNode("copywriter", copywriterNode as unknown as (state: State) => Promise<Update>)
+    .addNode("approval", approvalNode)
+    .addNode("sender", senderNode)
+    .addNode("learner", learnerNode)
     .addEdge(START, "supervisor")
     .addConditionalEdges("supervisor", route, [
       "icp_parser",
@@ -375,6 +530,9 @@ export function createCampaignGraph(options: CampaignOptions) {
       "researcher",
       "scorer",
       "copywriter",
+      "approval",
+      "sender",
+      "learner",
       END,
     ])
     .addEdge("icp_parser", "supervisor")
@@ -382,28 +540,31 @@ export function createCampaignGraph(options: CampaignOptions) {
     .addEdge("researcher", "supervisor")
     .addEdge("scorer", "supervisor")
     .addEdge("copywriter", "supervisor")
-    .compile({ name: "campaign-supervisor" });
+    .addEdge("approval", "supervisor")
+    .addEdge("sender", "supervisor")
+    .addEdge("learner", "supervisor")
+    .compile({ name: "campaign-supervisor", checkpointer: options.checkpointer });
 }
 
 const NO_TRACE = /^0+$/;
 
 /**
- * Graph steps: supervisor + worker per step, research retried at most once per company, then
- * one copywriter step.
+ * Graph steps: supervisor + worker per step, research retried at most once per company, one
+ * copywriter step, then approval, sending and learning.
  */
 function recursionLimit(maxCompanies: number): number {
-  return 2 * (4 + MAX_RESEARCH_ATTEMPTS * maxCompanies) + 10;
+  return 2 * (7 + MAX_RESEARCH_ATTEMPTS * maxCompanies) + 10;
 }
 
-export function campaignInput(request: string, writeEmails = false): Update {
-  return { request, writeEmails };
+export function campaignInput(request: string, writeEmails = false, reviewEmails = false): Update {
+  return { request, writeEmails, reviewEmails };
 }
 
 export function finishCampaign(
   state: State,
   options: CampaignOptions,
   startedAt: number,
-  traceId?: string,
+  run: { traceId?: string; threadId?: string; approval?: ApprovalRequest; resumed?: boolean } = {},
 ): CampaignResult {
   return {
     request: state.request,
@@ -415,9 +576,18 @@ export function finishCampaign(
     leads: state.leads ?? [],
     writeEmails: state.writeEmails ?? false,
     outreach: state.outreach ?? {},
+    status: run.approval ? "awaiting_approval" : "completed",
+    reviewEmails: state.reviewEmails ?? false,
+    ...(run.approval && { approval: run.approval }),
+    ...(state.decisions && { decisions: state.decisions }),
+    ...(state.delivery && { delivery: state.delivery }),
+    ...(state.learned && { learned: state.learned }),
+    ...(state.learnError && { learnError: state.learnError }),
+    ...(run.threadId && { threadId: run.threadId }),
+    resumed: run.resumed ?? false,
     usage: state.usage,
     latencyMs: Math.round(performance.now() - startedAt),
-    ...(traceId && !NO_TRACE.test(traceId) && { traceId }),
+    ...(run.traceId && !NO_TRACE.test(run.traceId) && { traceId: run.traceId }),
   };
 }
 
@@ -438,70 +608,184 @@ function toSteps(node: string, update: Update): CampaignStep[] {
   if (node === "copywriter" && u.outreach) {
     return Object.entries(u.outreach).map(([domain, outcome]) => ({ node, domain, outcome }));
   }
+  if (node === "approval" && u.decisions) return [{ node, decisions: u.decisions }];
+  if (node === "sender" && u.delivery) return [{ node, delivery: u.delivery }];
+  if (node === "learner" && u.learned) {
+    return [{ node, learned: u.learned, ...(u.learnError && { error: u.learnError }) }];
+  }
   return [];
 }
 
+type CampaignGraph = ReturnType<typeof createCampaignGraph>;
+type GraphInput = Parameters<CampaignGraph["stream"]>[0];
+
+/** What a paused run is waiting for: the approval node's interrupt, if there is one. */
+async function pendingApproval(
+  graph: CampaignGraph,
+  threadId: string | undefined,
+): Promise<ApprovalRequest | undefined> {
+  if (!threadId) return undefined;
+  const snapshot = await graph.getState({ configurable: { thread_id: threadId } });
+  const interrupts = snapshot.tasks.flatMap((task) => task.interrupts ?? []);
+  return interrupts.find((i) => i.value && typeof i.value === "object" && "drafts" in i.value)
+    ?.value as ApprovalRequest | undefined;
+}
+
+/** Streams the graph (a new run or a resumed one) to the observer and returns the result. */
+async function execute(
+  graph: CampaignGraph,
+  input: GraphInput,
+  initial: State,
+  options: CampaignOptions,
+  observer: CampaignObserver | ((step: CampaignStep) => void) | undefined,
+  run: { traceId: string; threadId?: string; resumed: boolean },
+): Promise<CampaignResult> {
+  const started = performance.now();
+  // Called as methods (not destructured), so an observer class keeps its `this`.
+  const watcher: CampaignObserver =
+    typeof observer === "function" ? { onStep: observer } : (observer ?? {});
+  let state = initial;
+  const stream = await graph.stream(input, {
+    streamMode: ["updates", "values", "custom"],
+    maxConcurrency: options.concurrency ?? 2,
+    recursionLimit: recursionLimit(options.maxCompanies ?? 5),
+    signal: options.signal,
+    ...(run.threadId && { configurable: { thread_id: run.threadId } }),
+  });
+  for await (const [mode, chunk] of stream) {
+    if (mode === "values") {
+      // When the graph pauses, "values" ends with a chunk holding only the interrupt.
+      if (!(chunk && typeof chunk === "object" && "__interrupt__" in chunk)) state = chunk as State;
+    } else if (mode === "custom") {
+      watcher.onProgress?.(chunk as CampaignProgress);
+    } else if (watcher.onStep) {
+      for (const [node, update] of Object.entries(chunk as Record<string, Update>)) {
+        for (const step of toSteps(node, update)) watcher.onStep(step);
+      }
+    }
+  }
+  const approval = await pendingApproval(graph, run.threadId);
+  return finishCampaign(state, options, started, { ...run, approval });
+}
+
+function summarize(result: CampaignResult): Record<string, unknown> {
+  return {
+    status: result.status,
+    qualified: result.leads.filter((l) => l.status === "qualified").map((l) => l.domain),
+    disqualified: result.leads.filter((l) => l.status === "disqualified").map((l) => l.domain),
+    excluded: result.prospect.excluded.map((e) => e.candidate.domain),
+    emails: Object.fromEntries(
+      Object.entries(result.outreach).map(([domain, o]) => [
+        domain,
+        result.delivery?.[domain]?.status ?? (o.status === "done" ? o.result.status : "failed"),
+      ]),
+    ),
+  };
+}
+
+function checkReviewSetup(options: CampaignOptions): void {
+  if (options.review && !options.checkpointer) {
+    throw new Error("Reviewing emails needs a checkpointer, to keep the paused run.");
+  }
+}
+
 /**
- * Runs a campaign end to end. The observer hears each finished step and the workers' progress
- * as it happens, which is how the CLI and the UI show a run live. A plain function gets the
- * finished steps only.
+ * Runs a campaign. The observer hears each finished step and the workers' progress as it
+ * happens, which is how the CLI and the UI show a run live (a plain function gets the finished
+ * steps only). With `review`, the result is "awaiting_approval": call resumeCampaign with the
+ * rep's decisions to finish it.
  */
 export async function runCampaign(
   request: string,
   options: CampaignOptions,
   observer?: CampaignObserver | ((step: CampaignStep) => void),
 ): Promise<CampaignResult> {
+  checkReviewSetup(options);
   const graph = createCampaignGraph(options);
-  const started = performance.now();
-  // Called as methods (not destructured), so an observer class keeps its `this`.
-  const watcher: CampaignObserver =
-    typeof observer === "function" ? { onStep: observer } : (observer ?? {});
+  const threadId = options.checkpointer ? (options.threadId ?? crypto.randomUUID()) : undefined;
   return propagateAttributes(
     {
       traceName: "run-campaign",
       tags: ["campaign", options.seller.id, options.provider.id],
-      metadata: { seller: options.seller.name },
+      metadata: { seller: options.seller.name, ...(threadId && { threadId }) },
     },
     () =>
       startActiveObservation(
         "run-campaign",
         async (span) => {
           span.update({ input: { request, seller: options.seller.name } });
-          const input = campaignInput(request, options.outreach !== undefined);
-          let state = { ...input } as State;
-          const stream = await graph.stream(input, {
-            streamMode: ["updates", "values", "custom"],
-            maxConcurrency: options.concurrency ?? 2,
-            recursionLimit: recursionLimit(options.maxCompanies ?? 5),
-            signal: options.signal,
+          const input = campaignInput(
+            request,
+            options.outreach !== undefined,
+            options.review !== undefined,
+          );
+          const result = await execute(graph, input, { ...input } as State, options, observer, {
+            traceId: span.traceId,
+            threadId,
+            resumed: false,
           });
-          for await (const [mode, chunk] of stream) {
-            if (mode === "values") {
-              state = chunk as State;
-            } else if (mode === "custom") {
-              watcher.onProgress?.(chunk as CampaignProgress);
-            } else if (watcher.onStep) {
-              for (const [node, update] of Object.entries(chunk as Record<string, Update>)) {
-                for (const step of toSteps(node, update)) watcher.onStep(step);
-              }
-            }
-          }
-          const result = finishCampaign(state, options, started, span.traceId);
-          span.update({
-            output: {
-              qualified: result.leads.filter((l) => l.status === "qualified").map((l) => l.domain),
-              disqualified: result.leads
-                .filter((l) => l.status === "disqualified")
-                .map((l) => l.domain),
-              excluded: result.prospect.excluded.map((e) => e.candidate.domain),
-              emails: Object.fromEntries(
-                Object.entries(result.outreach).map(([domain, o]) => [
-                  domain,
-                  o.status === "done" ? o.result.status : "failed",
-                ]),
-              ),
-            },
-          });
+          span.update({ output: summarize(result) });
+          return result;
+        },
+        { asType: "chain" },
+      ),
+  );
+}
+
+/** A saved run as it stands, or undefined when the checkpointer has no such thread. */
+export async function loadCampaign(
+  threadId: string,
+  options: CampaignOptions,
+): Promise<CampaignResult | undefined> {
+  checkReviewSetup(options);
+  const graph = createCampaignGraph(options);
+  const snapshot = await graph.getState({ configurable: { thread_id: threadId } });
+  const state = snapshot.values as State | undefined;
+  if (!state?.request || !state.prospect) return undefined;
+  const approval = await pendingApproval(graph, threadId);
+  return {
+    ...finishCampaign(state, options, performance.now(), { threadId, approval }),
+    latencyMs: 0,
+  };
+}
+
+/**
+ * Continues a run paused for review with the rep's decisions (by domain): sends what they
+ * approved and learns from what they changed. The rest of the run comes from the checkpoint.
+ */
+export async function resumeCampaign(
+  threadId: string,
+  decisions: ApprovalResponse,
+  options: CampaignOptions,
+  observer?: CampaignObserver | ((step: CampaignStep) => void),
+): Promise<CampaignResult> {
+  checkReviewSetup(options);
+  const graph = createCampaignGraph(options);
+  const config = { configurable: { thread_id: threadId } };
+  const snapshot = await graph.getState(config);
+  if (!(await pendingApproval(graph, threadId))) {
+    throw new Error(`Campaign ${threadId} isn't waiting for a review.`);
+  }
+  return propagateAttributes(
+    {
+      traceName: "resume-campaign",
+      tags: ["campaign", "review", options.seller.id, options.provider.id],
+      metadata: { seller: options.seller.name, threadId },
+    },
+    () =>
+      startActiveObservation(
+        "resume-campaign",
+        async (span) => {
+          span.update({ input: { threadId, decisions } });
+          const result = await execute(
+            graph,
+            new Command<ApprovalResponse, Update, "supervisor">({ resume: decisions }),
+            snapshot.values as State,
+            options,
+            observer,
+            { traceId: span.traceId, threadId, resumed: true },
+          );
+          span.update({ output: summarize(result) });
           return result;
         },
         { asType: "chain" },

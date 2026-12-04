@@ -1,19 +1,28 @@
 import { EventType, type Event as AguiEvent } from "@ag-ui/core";
+import { MemorySaver } from "@langchain/langgraph";
 import { EventSchema } from "@ag-ui/core/schemas";
 import { LLMError } from "@signalpulse/llm";
 import { createFakeEmbedder, createFakeProvider } from "@signalpulse/llm/testing";
-import { caseStudies, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import {
+  caseStudies,
+  DEMO_ICP,
+  DEMO_SELLER,
+  findContact,
+  SANDBOX_AS_OF,
+} from "@signalpulse/sandbox";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { sandboxCrm } from "../campaign/crm";
 import type { CampaignResult } from "../campaign/pipeline";
 import { scriptedModel } from "../campaign/scripted";
+import { createInMemoryPreferenceStore } from "../memory/preferences";
+import type { Mailer, OutgoingEmail } from "../outreach/mailer";
 import { createCaseStudyRetriever } from "../rag/retriever";
 import { createMemoryStore } from "../rag/store";
 import { connectResearchTools, type ResearchTools } from "../research/mcp-tools";
 import { ACME_TRUST } from "../seller";
-import { streamCampaign, type CampaignStreamOptions } from "./campaign-stream";
-import { IDLE_RUN, reduceRun, type RunState } from "./client";
+import { decisionsFromResume, streamCampaign, type CampaignStreamOptions } from "./campaign-stream";
+import { IDLE_RUN, reduceRun, resumeEntries, type RunState } from "./client";
 import { applyPatch, pointer } from "./patch";
 import { encodeSse, readSse, SSE_HEARTBEAT, sseStream } from "./sse";
 
@@ -125,14 +134,14 @@ async function collect(stream: AsyncIterable<AguiEvent>): Promise<AguiEvent[]> {
 }
 
 /** What a browser ends up with: every event through SSE and the reducer. */
-async function replayInBrowser(events: AguiEvent[]): Promise<RunState> {
+async function replayInBrowser(events: AguiEvent[], from: RunState = IDLE_RUN): Promise<RunState> {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const e of events) controller.enqueue(new TextEncoder().encode(encodeSse(e)));
       controller.close();
     },
   });
-  let state = IDLE_RUN;
+  let state = from;
   for await (const event of readSse(body)) state = reduceRun(state, event as AguiEvent);
   return state;
 }
@@ -411,5 +420,194 @@ describe("streamCampaign", () => {
     expect(events.some((e) => e.type === EventType.STEP_STARTED && e.stepName === "scorer")).toBe(
       false,
     );
+  });
+});
+
+describe("human review over AG-UI", () => {
+  async function reviewOptions() {
+    const model = scriptedModel("none", ["Keep the email to two short paragraphs."]);
+    const embedder = createFakeEmbedder();
+    const retriever = createCaseStudyRetriever({
+      store: await createMemoryStore(caseStudies, embedder),
+      embedder,
+    });
+    const sent: OutgoingEmail[] = [];
+    const mailer: Mailer = {
+      async send(email) {
+        sent.push(email);
+        return { messageId: `msg-${sent.length}` };
+      },
+    };
+    const base = options({ mailbox: "http://localhost:8025", memory: [] });
+    const campaign = {
+      ...base.campaign,
+      provider: createFakeProvider(Array.from({ length: 50 }, () => model)),
+      outreach: { retriever },
+      review: {
+        contactFor: findContact,
+        sender: DEMO_SELLER.rep,
+        mailer,
+        preferences: createInMemoryPreferenceStore(),
+      },
+      checkpointer: new MemorySaver(),
+    };
+    return { base: { ...base, campaign }, sent };
+  }
+
+  it("pauses with one interrupt per email, then resumes on the same thread with the answers", async () => {
+    const { base, sent } = await reviewOptions();
+
+    const first = await collect(streamCampaign(base));
+    for (const event of first) expect(EventSchema.safeParse(event).error).toBeUndefined();
+    checkOrdering(first);
+    const finished = first.at(-1)!;
+    if (finished.type !== EventType.RUN_FINISHED || finished.outcome?.type !== "interrupt") {
+      throw new Error("expected an interrupt outcome");
+    }
+    expect(
+      finished.outcome.interrupts.map((i) => [i.id, i.reason, i.message, i.metadata?.domain]),
+    ).toEqual([
+      [
+        "approve:supportbay.example",
+        "email_approval",
+        "Send this email to Meera Iyer, CTO at Supportbay?",
+        "supportbay.example",
+      ],
+      [
+        "approve:talentgrid.example",
+        "email_approval",
+        "Send this email to Arjun Malhotra, Co-founder and CTO at Talentgrid?",
+        "talentgrid.example",
+      ],
+    ]);
+    expect(finished.outcome.interrupts[0]!.responseSchema).toMatchObject({ type: "object" });
+    expect(sent).toEqual([]);
+
+    const paused = await replayInBrowser(first);
+    expect(paused.status).toBe("awaiting_approval");
+    expect(paused.interrupts).toHaveLength(2);
+    expect(paused.view!.status).toBe("awaiting_approval");
+    expect(paused.view!.leads["supportbay.example"]!.email!.approval).toEqual({
+      status: "pending",
+      to: { name: "Meera Iyer", title: "CTO", email: "meera.iyer@supportbay.example" },
+      interruptId: "approve:supportbay.example",
+    });
+
+    // The browser answers each interrupt in a new run on the same thread.
+    const draft = paused.view!.leads["supportbay.example"]!.email!.body!;
+    const editedBody = `${draft.split("\n\n").slice(0, 2).join("\n\n")}\n\n{{sender_name}}`;
+    const resume = resumeEntries({
+      "approve:supportbay.example": { action: "approve", body: editedBody },
+      "approve:talentgrid.example": { action: "reject", reason: "Too long" },
+    });
+    const second = await collect(
+      streamCampaign({
+        ...base,
+        runId: "run-2",
+        request: undefined,
+        resume: decisionsFromResume(resume),
+      }),
+    );
+    for (const event of second) expect(EventSchema.safeParse(event).error).toBeUndefined();
+    checkOrdering(second);
+    expect(second.at(-1)).toMatchObject({
+      type: EventType.RUN_FINISHED,
+      outcome: { type: "success" },
+    });
+    // The resumed run starts from the saved board, not an empty one.
+    const snapshot = second[1]!;
+    if (snapshot.type !== EventType.STATE_SNAPSHOT) throw new Error("expected a snapshot");
+    expect(Object.keys((snapshot.snapshot as { leads: object }).leads)).toHaveLength(5);
+    expect(
+      second.flatMap((e) => (e.type === EventType.TOOL_CALL_START ? [e.toolCallName] : [])),
+    ).toEqual(["send_email"]);
+    expect(sent.map((e) => e.to.email)).toEqual(["meera.iyer@supportbay.example"]);
+
+    const done = await replayInBrowser(second, paused);
+    expect(done.status).toBe("done");
+    const view = done.view!;
+    expect(view.leads["supportbay.example"]!.email!.approval).toMatchObject({
+      status: "sent",
+      edited: true,
+      messageId: "msg-1",
+      to: { email: "meera.iyer@supportbay.example" },
+    });
+    expect(view.leads["talentgrid.example"]!.email!.approval).toMatchObject({
+      status: "rejected",
+      reason: "Too long",
+    });
+    expect(view.memory?.learned?.map((m) => m.content)).toEqual([
+      "Keep the email to two short paragraphs.",
+    ]);
+    expect(view.summary).toMatchObject({ emailsSent: 1, emailsRejected: 1 });
+    expect(view.mailbox).toBe("http://localhost:8025");
+    // One feed across both runs: the research, the pause, then the sending.
+    const messages = done.feed.filter((f) => f.kind === "message").map((f) => f.text);
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/2 emails are ready for your review/),
+        "Got your review: 1 to send (1 edited), 1 rejected.",
+        "Sent 1 email to the test inbox: Supportbay (Meera Iyer).",
+        expect.stringMatching(
+          /^Learned from your review: "Keep the email to two short paragraphs\."/,
+        ),
+        "Review done: 1 sent, 1 rejected.",
+      ]),
+    );
+  });
+
+  it("reopens a paused campaign from its checkpoint and asks again, running nothing", async () => {
+    const { base, sent } = await reviewOptions();
+    const first = await collect(streamCampaign(base));
+    const asked = first.at(-1)!;
+
+    const again = await collect(
+      streamCampaign({ ...base, runId: "run-2", request: undefined, reopen: true }),
+    );
+    for (const event of again) expect(EventSchema.safeParse(event).error).toBeUndefined();
+    checkOrdering(again);
+    // Only the board and the question: no steps, agents or tool calls ran.
+    expect(new Set(again.map((e) => e.type))).toEqual(
+      new Set([
+        EventType.RUN_STARTED,
+        EventType.STATE_SNAPSHOT,
+        EventType.STATE_DELTA,
+        EventType.TEXT_MESSAGE_START,
+        EventType.TEXT_MESSAGE_CONTENT,
+        EventType.TEXT_MESSAGE_END,
+        EventType.RUN_FINISHED,
+      ]),
+    );
+    const reasked = again.at(-1)!;
+    if (reasked.type !== EventType.RUN_FINISHED || asked.type !== EventType.RUN_FINISHED) {
+      throw new Error("expected RUN_FINISHED");
+    }
+    expect(reasked.outcome).toEqual(asked.outcome);
+    const browser = await replayInBrowser(again);
+    expect(browser.status).toBe("awaiting_approval");
+    expect(browser.view!.leads["talentgrid.example"]!.email!.approval?.status).toBe("pending");
+    expect(browser.feed.at(-1)?.text).toBe(
+      "This campaign is waiting for your review: 2 emails to approve, edit or reject.",
+    );
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses to resume a thread that isn't waiting for a review", async () => {
+    const { base } = await reviewOptions();
+    const events = await collect(
+      streamCampaign({
+        ...base,
+        threadId: "never-ran",
+        resume: { "a.example": { action: "approve" } },
+      }),
+    );
+    for (const event of events) expect(EventSchema.safeParse(event).error).toBeUndefined();
+    expect(events.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.STATE_SNAPSHOT,
+      EventType.STATE_DELTA,
+      EventType.RUN_ERROR,
+    ]);
+    expect(events.at(-1)).toMatchObject({ message: "This campaign isn't waiting for a review." });
   });
 });

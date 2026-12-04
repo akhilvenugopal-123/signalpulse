@@ -4,13 +4,26 @@
  * Starts a campaign and shows it live. It's a plain AG-UI client: it POSTs a RunAgentInput to
  * /api/agent/campaign, reads the Server-Sent Events stream, and folds each event into the run
  * state (reduceRun): the shared state becomes the lead cards, the rest becomes the feed.
+ *
+ * Human in the loop: the run pauses with one AG-UI interrupt per email. The rep answers each on
+ * its card, then "Send decisions" starts a new run on the same thread with the answers as
+ * resume entries; the agents send what was approved and learn from what was changed.
  */
 import { EventType, type Event as AguiEvent } from "@ag-ui/core";
-import { IDLE_RUN, readSse, reduceRun, type RunState } from "@signalpulse/agents/agui/client";
+import {
+  IDLE_RUN,
+  readSse,
+  reduceRun,
+  resumeEntries,
+  type ApprovalAnswer,
+  type RunState,
+} from "@signalpulse/agents/agui/client";
 import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
 
 import { ActivityFeed } from "./activity-feed";
 import { LeadCard } from "./lead-card";
+import { MemoryPanel } from "./memory-panel";
+import { ReviewQueue } from "./review-queue";
 import { Badge, Spinner } from "./ui";
 
 function clock(seconds: number): string {
@@ -28,7 +41,21 @@ function StatusLine({ run, elapsed }: { run: RunState; elapsed: number }) {
           <Spinner label="Running" /> Running · {clock(elapsed)} · {run.events} events
         </span>
       );
+    case "awaiting_approval":
+      return (
+        <>
+          Waiting for your review: approve, edit or reject each email below. Nothing is sent until
+          you do.
+        </>
+      );
     case "done":
+      if (summary?.emailsSent !== undefined) {
+        return (
+          <>
+            Review done · {summary.emailsSent} sent · {summary.emailsRejected ?? 0} rejected
+          </>
+        );
+      }
       return summary ? (
         <>
           Done in {clock(summary.seconds)} · {summary.qualified} qualified · {summary.emailsReady}{" "}
@@ -50,44 +77,32 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
   const [drill, setDrill] = useState(true);
   const [run, dispatch] = useReducer(reduceRun, IDLE_RUN);
   const [elapsed, setElapsed] = useState(0);
+  /** The rep's answers, by interrupt id, while the run waits for them. */
+  const [answers, setAnswers] = useState<Record<string, ApprovalAnswer>>({});
   const stopper = useRef<AbortController | null>(null);
-  const startedAt = useRef(0);
   const running = run.status === "running";
+  const reviewing = run.status === "awaiting_approval";
 
+  const startedAt = run.startedAt;
   useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(
-      () => setElapsed(Math.round((Date.now() - startedAt.current) / 1000)),
-      1000,
-    );
+    if (!running || startedAt === undefined) return;
+    const timer = setInterval(() => setElapsed(Math.round((Date.now() - startedAt) / 1000)), 1000);
     return () => clearInterval(timer);
-  }, [running]);
+  }, [running, startedAt]);
 
-  async function start(event: FormEvent) {
-    event.preventDefault();
+  /** Runs the agent once (a new campaign, or a resume) and folds its events into the page. */
+  async function stream(input: Record<string, unknown> & { threadId: string; runId: string }) {
     const controller = new AbortController();
     stopper.current = controller;
-    startedAt.current = Date.now();
     setElapsed(0);
-    const threadId = crypto.randomUUID();
-    const runId = crypto.randomUUID();
     const fail = (message: string) => dispatch({ type: EventType.RUN_ERROR, message });
     let ended = false;
-
     try {
       const response = await fetch("/api/agent/campaign", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         signal: controller.signal,
-        body: JSON.stringify({
-          threadId,
-          runId,
-          messages: [{ id: crypto.randomUUID(), role: "user", content: request }],
-          state: {},
-          tools: [],
-          context: [],
-          forwardedProps: { drill },
-        }),
+        body: JSON.stringify({ state: {}, tools: [], context: [], messages: [], ...input }),
       });
       if (!response.ok || !response.body) {
         const body = (await response.json().catch(() => ({}))) as { error?: string };
@@ -101,7 +116,12 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
       if (!ended) fail("The connection closed before the run finished.");
     } catch (error) {
       if (controller.signal.aborted) {
-        dispatch({ type: EventType.RUN_FINISHED, threadId, runId, outcome: { type: "cancelled" } });
+        dispatch({
+          type: EventType.RUN_FINISHED,
+          threadId: input.threadId,
+          runId: input.runId,
+          outcome: { type: "cancelled" },
+        });
       } else {
         fail(error instanceof Error ? error.message : String(error));
       }
@@ -110,8 +130,46 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
     }
   }
 
+  function start(event: FormEvent) {
+    event.preventDefault();
+    setAnswers({});
+    void stream({
+      threadId: crypto.randomUUID(),
+      runId: crypto.randomUUID(),
+      messages: [{ id: crypto.randomUUID(), role: "user", content: request }],
+      forwardedProps: { drill },
+    });
+  }
+
   const view = run.view;
   const leads = view?.order.map((domain) => view.leads[domain]!).filter(Boolean) ?? [];
+  /** The emails the rep can decide on: waiting, with someone to send them to. */
+  const awaiting = reviewing
+    ? leads.flatMap((lead) => {
+        const approval = lead.email?.approval;
+        return approval?.status === "pending" && approval.to && approval.interruptId
+          ? [approval.interruptId]
+          : [];
+      })
+    : [];
+  const decided = awaiting.filter((id) => answers[id]).length;
+
+  /** Shows a campaign from the approval queue again, with its questions. */
+  function reopen(threadId: string) {
+    setAnswers({});
+    void stream({ threadId, runId: crypto.randomUUID(), forwardedProps: { reopen: true } });
+  }
+
+  function sendDecisions() {
+    if (!run.threadId) return;
+    const given = Object.fromEntries(awaiting.map((id) => [id, answers[id]!]));
+    void stream({
+      threadId: run.threadId,
+      runId: crypto.randomUUID(),
+      ...(run.runId && { parentRunId: run.runId }),
+      resume: resumeEntries(given),
+    });
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -157,7 +215,7 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
                 disabled={!request.trim()}
                 className="rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background hover:opacity-90 disabled:opacity-40"
               >
-                Run campaign
+                {reviewing ? "Start a new campaign" : "Run campaign"}
               </button>
             )}
           </div>
@@ -180,6 +238,23 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
         </div>
       )}
 
+      {reviewing && awaiting.length > 0 && (
+        <div className="sticky top-2 z-10 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-background/95 p-3 text-sm shadow-sm backdrop-blur">
+          <span className="font-medium">Your review</span>
+          <span className="text-foreground/60">
+            {decided} of {awaiting.length} {awaiting.length === 1 ? "email" : "emails"} decided
+          </span>
+          <button
+            type="button"
+            onClick={sendDecisions}
+            disabled={decided < awaiting.length}
+            className="ml-auto rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background hover:opacity-90 disabled:opacity-40"
+          >
+            Send decisions
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <section aria-labelledby="leads-heading" className="flex flex-col gap-3">
           <h2 id="leads-heading" className="text-lg font-medium">
@@ -193,21 +268,49 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
             </p>
           ) : (
             <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-2">
-              {leads.map((lead) => (
-                <LeadCard key={lead.domain} lead={lead} qualifyAt={view!.qualifyAt} />
-              ))}
+              {leads.map((lead) => {
+                const interruptId = lead.email?.approval?.interruptId;
+                const review =
+                  reviewing && interruptId && awaiting.includes(interruptId)
+                    ? {
+                        answer: answers[interruptId],
+                        onAnswer: (answer: ApprovalAnswer | undefined) =>
+                          setAnswers((current) => {
+                            const next = { ...current };
+                            if (answer) next[interruptId] = answer;
+                            else delete next[interruptId];
+                            return next;
+                          }),
+                      }
+                    : undefined;
+                return (
+                  <LeadCard
+                    key={lead.domain}
+                    lead={lead}
+                    qualifyAt={view!.qualifyAt}
+                    review={review}
+                    mailbox={view!.mailbox}
+                  />
+                );
+              })}
             </div>
           )}
         </section>
 
-        <aside
-          aria-labelledby="activity-heading"
-          className="flex flex-col gap-3 lg:sticky lg:top-4"
-        >
-          <h2 id="activity-heading" className="text-lg font-medium">
-            Activity
-          </h2>
-          <ActivityFeed feed={run.feed} leads={view?.leads ?? {}} />
+        <aside className="flex flex-col gap-6 lg:sticky lg:top-4">
+          <ReviewQueue
+            refreshKey={`${run.runId}:${run.status}`}
+            openThread={reviewing ? run.threadId : undefined}
+            onOpen={reopen}
+            disabled={running}
+          />
+          <MemoryPanel refreshKey={`${run.runId}:${run.status}`} learned={view?.memory?.learned} />
+          <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
+            <h2 id="activity-heading" className="text-lg font-medium">
+              Activity
+            </h2>
+            <ActivityFeed feed={run.feed} leads={view?.leads ?? {}} />
+          </section>
         </aside>
       </div>
 
@@ -223,7 +326,12 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
               Langfuse trace
             </a>
           )}
-          <span>run {run.runId}</span>
+          {view.mailbox && (
+            <a href={view.mailbox} target="_blank" rel="noreferrer" className="underline">
+              Test inbox
+            </a>
+          )}
+          <span>thread {run.threadId}</span>
         </footer>
       )}
     </div>

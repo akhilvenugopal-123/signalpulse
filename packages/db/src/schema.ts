@@ -83,6 +83,8 @@ export const leadStatusEnum = pgEnum("lead_status", [
   "approved",
   "rejected",
   "exported",
+  /** The approved email was sent. */
+  "contacted",
 ]);
 
 /**
@@ -115,6 +117,8 @@ export const campaigns = pgTable("campaigns", {
   sellerId: text("seller_id"),
   /** Langfuse trace of the run, for a "view trace" link. */
   traceId: text("trace_id"),
+  /** The LangGraph thread: a run paused for approval resumes from its checkpoint by this id. */
+  threadId: text("thread_id").unique(),
   ...timestamps,
 });
 
@@ -283,12 +287,40 @@ export const emailDrafts = pgTable(
     /** Rewrites after the first draft. */
     revisions: integer("revisions").notNull().default(0),
     model: text("model"),
+    /** Who it goes to: name, title, email. */
+    recipient: jsonb("recipient").$type<Record<string, unknown>>(),
+    /**
+     * The rep's decision: approve or reject, the reason, and, when they edited it, the
+     * copywriter's original subject and body (subject and body hold what was sent).
+     */
+    decision: jsonb("decision").$type<Record<string, unknown>>(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    /** The mail system's id for the sent message. */
+    messageId: text("message_id"),
     ...timestamps,
   },
   (t) => [
     index("email_drafts_lead_id_idx").on(t.leadId),
     index("email_drafts_status_idx").on(t.status),
   ],
+);
+
+/**
+ * Long-term memory per seller. "preference": how the rep likes emails written, learned from
+ * their edits and rejections and given to the copywriter on later campaigns.
+ */
+export const memories = pgTable(
+  "memories",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerId: text("seller_id").notNull(),
+    kind: text("kind").notNull().default("preference"),
+    content: text("content").notNull(),
+    /** Where it was learned (campaign thread, lead, edit or rejection). */
+    source: jsonb("source").$type<Record<string, unknown>>(),
+    ...timestamps,
+  },
+  (t) => [index("memories_seller_kind_idx").on(t.sellerId, t.kind, t.createdAt)],
 );
 
 /** Cached tool results (search, fetch, tech detection) to protect free-tier quotas. */
@@ -377,3 +409,5 @@ export type NewChunk = typeof chunks.$inferInsert;
 export type ToolCacheEntry = typeof toolCache.$inferSelect;
 export type EmailDraft = typeof emailDrafts.$inferSelect;
 export type NewEmailDraft = typeof emailDrafts.$inferInsert;
+export type Memory = typeof memories.$inferSelect;
+export type NewMemory = typeof memories.$inferInsert;

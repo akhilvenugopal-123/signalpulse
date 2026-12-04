@@ -13,7 +13,7 @@ const BUILD_STEPS = [
   { label: "Multi-agent pipeline (supervisor, ReAct workers) and eval v0", done: true },
   { label: "RAG: case studies, hybrid search, reranking, critic loop", done: true },
   { label: "Live agent stream (AG-UI) and lead cards", done: true },
-  { label: "Human approval queue and memory", done: false },
+  { label: "Human approval queue and memory", done: true },
   { label: "A2A compliance agent and evals in CI", done: false },
   { label: "Deploy (Vercel + Neon) with replay mode", done: false },
   { label: "Demo video", done: false },

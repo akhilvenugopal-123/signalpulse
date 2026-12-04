@@ -4,9 +4,10 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 4 of 8 (the live UI: an AG-UI event stream and lead cards).
-> Foundations, the MCP server, the research agent, the multi-agent pipeline and outreach with
-> RAG and a critic are done.
+> Status: demo sprint, day 5 of 8 (human approval with a LangGraph interrupt, sending to a test
+> inbox, and memory that learns from the rep's edits). Foundations, the MCP server, the
+> research agent, the multi-agent pipeline, outreach with RAG and a critic, and the live AG-UI
+> stream are done.
 
 ## Repo layout
 
@@ -16,7 +17,8 @@ apps/
                   and the sandbox internet
 packages/
   agents/         Agents: ICP parsing, research, campaign supervisor, scoring, case study
-                  retrieval (RAG), copywriter + critic, the AG-UI event stream, evals, tracing
+                  retrieval (RAG), copywriter + critic, human review and sending, preference
+                  memory, the AG-UI event stream, evals, tracing
   db/             Drizzle schema, migrations and client (Postgres + pgvector)
   llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
   mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
@@ -36,7 +38,9 @@ build, so there is no separate package build step.
 
 Postgres 17 with pgvector everywhere: Docker locally, Neon when hosted. One database covers
 relational data, vector search (`pgvector`, HNSW), keyword search (generated `tsvector`, GIN),
-graph tables and agent checkpoints.
+learned preferences, and LangGraph checkpoints (in their own `langgraph` schema, created on
+first use). `pnpm db:up` also starts [Mailpit](https://mailpit.axllent.org), a local test inbox
+at http://localhost:8025 that catches every email the app sends.
 
 First-time setup:
 
@@ -48,7 +52,7 @@ pnpm db:migrate        # apply migrations
 
 | Command            | What it does                                   |
 | ------------------ | ---------------------------------------------- |
-| `pnpm db:up`       | Start local Postgres (waits until healthy)     |
+| `pnpm db:up`       | Start Postgres and Mailpit (waits until ready) |
 | `pnpm db:down`     | Stop it (data is kept in a Docker volume)      |
 | `pnpm db:generate` | Create a migration from changes in `schema.ts` |
 | `pnpm db:migrate`  | Apply pending migrations to `DATABASE_URL`     |
@@ -205,7 +209,10 @@ START -> model -> tools -> model -> ... -> verify -> END
   read during the run and contains its quote (numbers must match exactly). The seller's
   qualification answers ("Has SOC 2 already?") get the same check, from the company's own
   security or trust page, and the quote must name the topic (a SOC 2 line is no evidence about
-  ISO 27001); an answer that fails it becomes "unknown".
+  ISO 27001); an answer that fails it becomes "unknown". The grounding check can prove a quote
+  is real, not that the answer read from it is right, so the profile also says what each answer
+  means: a live run once read "SOC 2: not yet. We are building our security programme." as an
+  audit in progress, which ruled out a good lead.
 
 Nothing seller-specific is hard-coded in the agent. A **seller profile**
 (`packages/agents/src/seller.ts`) holds the product, the buying signals to look for, the roles
@@ -257,7 +264,10 @@ which decides what runs next.
                 │ ┌────────────► prospector ────────┤
   START ─► supervisor ─(Send ×N)─► researcher ×N ───┤  in parallel, one per company
                 │ ├────────────► scorer ────────────┤
-                │ └─(Send ×M)──► copywriter ×M ─────┤  one per qualified lead
+                │ ├─(Send ×M)──► copywriter ×M ─────┤  one per qualified lead
+                │ ├────────────► approval ──────────┤  pauses until the rep reviews the emails
+                │ ├────────────► sender ────────────┤  sends what the rep approved
+                │ ├────────────► learner ───────────┤  learns from the rep's edits
                 └─► END  ◄──────────────────────────┘  every worker returns to the supervisor
 ```
 
@@ -268,6 +278,9 @@ which decides what runs next.
 | researcher | The research agent above, one instance per company, run in parallel                                                             | Yes    |
 | scorer     | Scores each company against the ICP with a fixed points rubric                                                                  | No     |
 | copywriter | Retrieves the closest case studies, drafts an email, and has it reviewed and rewritten (see below)                              | Yes    |
+| approval   | Pauses the run with a LangGraph interrupt until the rep approves, edits or rejects each email                                   | No     |
+| sender     | Sends the approved emails (Mailpit locally), to the contact the CRM has for each company                                        | No     |
+| learner    | Turns the rep's edits and rejections into preferences for future emails                                                         | Yes    |
 
 Design choices worth knowing:
 
@@ -424,14 +437,75 @@ between agent backends and user interfaces. The page POSTs a `RunAgentInput` to
 - **Stopping is clean.** Closing the tab or pressing Stop aborts the LangGraph run, so it stops
   spending model quota, and the run ends as `RUN_FINISHED` with a `cancelled` outcome. One run
   at a time (the free tier's rate limits); a second request gets a 409.
-- Runs are saved to Postgres like CLI runs; the drafts wait as "awaiting approval". Day 5's
-  approval step will use the protocol's other ending, `RUN_FINISHED` with an `interrupt`
-  outcome.
+- Runs are saved to Postgres like CLI runs. A run that needs the rep's review ends with the
+  protocol's other ending, `RUN_FINISHED` with an `interrupt` outcome (next section).
 
 On the demo request with the injection drill on (Gemini Flash-Lite, 3 min 27 s): the cards show
 Supportbay (100) and Talentgrid (90) qualifying, Tallyverse ruled out by its verified SOC 2
 report, Stockpilot at 35 and Ledgerkite skipped by the CRM; Talentgrid's card shows the hidden
 prompt injection it blocked, and both emails arrive ready for approval.
+
+## Human review and memory
+
+Nothing is sent until the rep says so. When the emails are written, the campaign pauses; the
+rep approves, edits or rejects each one on its card and presses "Send decisions"; then the
+approved emails go out and the rep's changes are remembered for next time.
+
+```
+  run 1  ... copywriter ─► approval: interrupt() ─► state checkpointed ─► RUN_FINISHED (interrupt × 2)
+                                                                                │
+                                                     the rep approves, edits or rejects each email
+                                                                                │
+  run 2  RunAgentInput.resume ─► Command({ resume }) ─► approval ─► sender ─► learner ─► RUN_FINISHED
+```
+
+- **The pause is a LangGraph interrupt.** The approval node calls `interrupt()` with the drafts
+  and their recipients. LangGraph's Postgres checkpointer (in its own `langgraph` schema) has
+  saved the run after every step, so it can wait minutes or days and survive a restart. The run
+  ends with one AG-UI interrupt per email (`approve:<domain>`, a question like "Send this email
+  to Meera Iyer, CTO at Supportbay?", and a JSON Schema for the answer).
+- **Resuming is a new run on the same thread.** The page sends a `RunAgentInput` with a
+  `resume` entry per interrupt. The server loads the checkpoint, rebuilds the board from it, and
+  continues the graph with `Command({ resume })`: the approval node runs again, and this time
+  `interrupt()` returns the rep's decisions.
+- **No double sends.** Sending is the one step with an outside effect, so each email's failure
+  is caught and recorded instead of thrown: if the step threw, LangGraph would run it again and
+  resend the emails before it. A finished thread can't be resumed a second time.
+- **Safe recipients.** Each company's contact comes from a CRM stand-in (fictional, on
+  `.example` domains). In sandbox mode the mailer refuses any other address, and Mailpit keeps
+  every message on the local machine. `{{first_name}}` and `{{sender_name}}` are filled at send
+  time; an email with a field that can't be filled isn't sent.
+- **The record.** Each draft row is updated with the decision, the recipient, when it was sent
+  and Mailpit's message id, and, when the rep edited it, the copywriter's original. Leads move
+  to "contacted" or "rejected".
+- **The approval queue.** A paused campaign waits in the checkpointer for as long as it takes,
+  so the rep can close the tab. "Waiting for your review" on `/campaign` lists paused campaigns;
+  "Open" reopens one (`forwardedProps.reopen`): the board is rebuilt from the checkpoint and the
+  same interrupts are asked again, with nothing run or saved twice.
+
+**Memory.** Every edit and every rejection (with its reason) goes to a learner: a model turns
+them into short, general preferences ("Keep the email to two short paragraphs"). Code then drops
+anything that names a company from the review (a fact about one company would leak into other
+emails), repeats, and anything over 200 characters, keeping at most 3 per review. Preferences are
+stored per seller in the `memories` table; every later campaign gives the 10 newest to the
+copywriter, and tells the critic not to mark a draft down for following them. The Memory panel on
+`/campaign` lists them, and "Forget" removes one.
+
+Tested in three layers: the graph with an in-memory checkpointer (pause, resume, no double
+sends, memory), the AG-UI stream (interrupt and resume events checked against the official
+schemas, and a reopen), and an opt-in run on the real services. That last one pauses a scripted
+campaign in Postgres, resumes it from a new connection pool and checkpointer (as after a
+restart), sends through Mailpit, checks the database, then cleans up:
+
+```
+LIVE_INFRA=1 pnpm --filter @signalpulse/agents exec vitest run src/campaign/review.infra.test.ts
+```
+
+In the browser, on a paused campaign: the rep shortened Supportbay's email and rejected
+Talentgrid's ("Too generic: open with their Brightway Staffing win, not what they lack"). One
+email landed in Mailpit, from Priya Sharma to Meera Iyer with the merge fields filled, and the
+learner kept one general lesson: "Open emails with a positive company win rather than what they
+lack".
 
 ## Evals
 

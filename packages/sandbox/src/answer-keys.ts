@@ -8,6 +8,8 @@ export const DEMO_SELLER = {
   pitch:
     "Gets fast-growing SaaS companies audit-ready in weeks instead of months: automated evidence " +
     "collection, ready-made policies, continuous control monitoring and a network of partner auditors.",
+  /** The rep who approves and sends the emails (fictional, like everything here). */
+  rep: { name: "Priya Sharma", title: "Account Executive", email: "priya@acmetrust.example" },
 } as const;
 
 /**

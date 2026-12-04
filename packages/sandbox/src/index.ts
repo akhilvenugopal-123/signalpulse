@@ -9,6 +9,7 @@ export { companies, findCompanyByDomain, findCompanyBySlug } from "./companies";
 export { JOB_TEAMS, jobPostings, jobsForCompany, findJob } from "./jobs";
 export { newsArticles, findArticle } from "./news";
 export { crmAccounts, doNotContactDomains, complianceStatusFor, type CrmAccount } from "./crm";
+export { contactDomains, findContact, type SandboxContact } from "./contacts";
 export {
   DEMO_ICP,
   DEMO_SELLER,
