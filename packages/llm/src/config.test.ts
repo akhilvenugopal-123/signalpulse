@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_EMBEDDING_MODELS,
   DEFAULT_GEMINI_RPM,
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_CONTEXT_LENGTH,
@@ -14,6 +15,7 @@ describe("loadLLMConfig", () => {
       provider: "ollama",
       host: DEFAULT_OLLAMA_HOST,
       models: DEFAULT_MODELS.ollama,
+      embeddingModel: DEFAULT_EMBEDDING_MODELS.ollama,
       contextLength: DEFAULT_OLLAMA_CONTEXT_LENGTH,
     });
   });
@@ -23,8 +25,17 @@ describe("loadLLMConfig", () => {
       provider: "gemini",
       apiKey: "test-key",
       models: DEFAULT_MODELS.gemini,
+      embeddingModel: DEFAULT_EMBEDDING_MODELS.gemini,
       requestsPerMinute: DEFAULT_GEMINI_RPM,
     });
+  });
+
+  it("reads the embedding model override", () => {
+    const config = loadLLMConfig({
+      GEMINI_API_KEY: "test-key",
+      GEMINI_EMBEDDING_MODEL: "gemini-embedding-2",
+    });
+    expect(config.embeddingModel).toBe("gemini-embedding-2");
   });
 
   it("lets LLM_PROVIDER, then the explicit argument, pick the provider", () => {
@@ -53,6 +64,7 @@ describe("loadLLMConfig", () => {
       provider: "ollama",
       host: "http://gpu-box:11434",
       models: { fast: "qwen3:1.7b", strong: DEFAULT_MODELS.ollama.strong },
+      embeddingModel: DEFAULT_EMBEDDING_MODELS.ollama,
       contextLength: 32_768,
     });
   });

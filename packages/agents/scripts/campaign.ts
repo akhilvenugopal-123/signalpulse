@@ -1,23 +1,35 @@
 /**
  * Runs a whole campaign: the rep's request -> ICP -> prospects -> parallel research -> scored
- * leads, printing each step as the supervisor finishes it.
+ * leads -> a reviewed email per qualified lead, printing each step as the supervisor finishes it.
  *
  *   pnpm campaign                               the demo request, provider from .env, saves
  *   pnpm campaign "Fintechs in India that..."   your own request
  *   pnpm campaign --drill                       also read the pages with planted injection
+ *   pnpm campaign --no-emails                   stop at scored leads
  *   pnpm campaign -p ollama --no-save
+ *
+ * Emails need the case study index in Postgres (`pnpm db:up`); it's built on the first run.
  */
 import { parseArgs } from "node:util";
 
 import { createDb } from "@signalpulse/db";
-import { isLLMError, PROVIDER_IDS, providerFromEnv, type ProviderId } from "@signalpulse/llm";
+import {
+  embedderFromEnv,
+  isLLMError,
+  PROVIDER_IDS,
+  providerFromEnv,
+  type ProviderId,
+} from "@signalpulse/llm";
 import { loadRootEnv } from "@signalpulse/llm/env";
-import { answerKeys, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import { answerKeys, caseStudies, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 
 import { sandboxCrm } from "../src/campaign/crm";
 import { saveCampaign } from "../src/campaign/persist";
 import { runCampaign, type CampaignResult } from "../src/campaign/pipeline";
 import { fundedSince } from "../src/icp/dates";
+import type { OutreachResult } from "../src/outreach/writer";
+import { createPgStore, indexCaseStudies } from "../src/rag/pg-store";
+import { createCaseStudyRetriever } from "../src/rag/retriever";
 import { connectResearchTools } from "../src/research/mcp-tools";
 import { ACME_TRUST } from "../src/seller";
 import { initTracing } from "../src/tracing";
@@ -28,6 +40,7 @@ const { values, positionals } = parseArgs({
   options: {
     provider: { type: "string", short: "p" },
     "no-save": { type: "boolean" },
+    "no-emails": { type: "boolean" },
     drill: { type: "boolean" },
     concurrency: { type: "string" },
   },
@@ -45,6 +58,10 @@ const provider = providerFromEnv(values.provider as ProviderId | undefined, {
     onRetry: ({ attempt, delayMs, error }) =>
       console.log(`    (${error.kind}, retry ${attempt} in ${Math.round(delayMs / 1000)} s)`),
   },
+  fallback: {
+    onFallback: ({ from, to, error }) =>
+      console.log(`    (${from} ${error.kind}: using ${to} for the next 5 minutes)`),
+  },
 });
 const tools = await connectResearchTools();
 
@@ -60,17 +77,58 @@ const alsoRead = values.drill
     )
   : undefined;
 
+const writeEmails = !values["no-emails"];
+const db = writeEmails || !values["no-save"] ? createDb() : undefined;
+
 console.log(`Campaign for ${ACME_TRUST.name} with ${provider.id} (${provider.modelFor("fast")})`);
 console.log(`Request: ${request}`);
 console.log(
-  `Tracing: ${tracing.enabled ? "Langfuse" : "off"}${values.drill ? " · injection drill on" : ""}\n`,
+  `Tracing: ${tracing.enabled ? "Langfuse" : "off"}${values.drill ? " · injection drill on" : ""}`,
 );
 
 const started = performance.now();
 const elapsed = () => `${Math.round((performance.now() - started) / 1000)} s`;
 
+/** A one-line account of how the email got written. */
+function emailSummary(o: OutreachResult): string {
+  const cited = o.caseStudy;
+  const where = cited
+    ? `cites ${cited.customerName} (search #${cited.fusedRank}, ${o.retrieval.reranked ? `reranked #${cited.rank}` : "not reranked"})`
+    : `cites ${o.email.caseStudy}`;
+  const reviews = o.rounds
+    .map((r) =>
+      r.passed
+        ? "passed"
+        : r.issues.length
+          ? `rules: ${r.issues.map((i) => i.rule).join(", ")}`
+          : `critic: ${Object.entries(r.critique!.scores)
+              .filter(([, s]) => s < 4)
+              .map(([k, s]) => `${k} ${s}`)
+              .join(", ")}`,
+    )
+    .join(" -> ");
+  return `${o.status === "ready" ? "ready" : "FLAGGED for a human"} after ${o.rounds.length} draft(s) · ${where} · ${reviews}`;
+}
+
 let exitCode = 0;
 try {
+  let outreach;
+  if (writeEmails) {
+    const embedder = embedderFromEnv(values.provider as ProviderId | undefined);
+    const index = await indexCaseStudies(db!, embedder, caseStudies);
+    console.log(
+      `Case studies: ${index.caseStudies} indexed with ${embedder.model} (${index.embedded} chunks embedded now)`,
+    );
+    outreach = {
+      retriever: createCaseStudyRetriever({
+        store: createPgStore(db!, embedder.model),
+        embedder,
+        provider,
+      }),
+    };
+  }
+  console.log();
+
   const result: CampaignResult = await runCampaign(
     request,
     {
@@ -81,6 +139,7 @@ try {
       asOf: SANDBOX_AS_OF,
       alsoRead,
       concurrency: values.concurrency ? Number(values.concurrency) : undefined,
+      outreach,
     },
     (step) => {
       if (step.node === "icp_parser") {
@@ -116,6 +175,16 @@ try {
             `✓ Researched ${domain}: ${verified}/${r.checkedSignals.length} signals verified · ${answers}${blocked} (${Math.round(r.latencyMs / 1000)} s)`,
           );
         }
+      } else if (step.node === "scorer") {
+        const qualified = step.leads.filter((l) => l.status === "qualified").length;
+        console.log(`✓ Scored ${step.leads.length} leads: ${qualified} qualified (${elapsed()})`);
+      } else if (step.node === "copywriter") {
+        const { domain, outcome } = step;
+        console.log(
+          outcome.status === "failed"
+            ? `✗ Email for ${domain} failed: ${outcome.error}`
+            : `✓ Email for ${domain}: ${emailSummary(outcome.result)} (${Math.round(outcome.result.latencyMs / 1000)} s)`,
+        );
       }
     },
   );
@@ -135,21 +204,26 @@ try {
     console.log(`  SKIPPED           ${e.candidate.name}  -> ${e.reason}`);
   }
 
+  for (const [domain, outcome] of Object.entries(result.outreach)) {
+    if (outcome.status !== "done") continue;
+    const { email, status } = outcome.result;
+    console.log(`\nEmail to ${domain} (${status === "ready" ? "ready for approval" : "FLAGGED"}):`);
+    console.log(`  Subject: ${email.subject}`);
+    for (const line of email.body.split("\n")) console.log(`  ${line}`);
+    const used = outcome.result.facts.filter((f) => email.factIds.includes(f.id));
+    console.log(`  -- cites: ${used.map((f) => `${f.id} ${f.summary}`).join(" | ")}`);
+  }
+
   console.log(
     `\n${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens, ${Math.round(result.latencyMs / 1000)} s`,
   );
   if (result.traceId) console.log(`Trace: ${await tracing.traceUrl(result.traceId)}`);
 
   if (!values["no-save"]) {
-    const db = createDb();
-    try {
-      const saved = await saveCampaign(db, result, { sellerId: ACME_TRUST.id });
-      console.log(
-        `Saved campaign ${saved.campaignId}: ${saved.leads} leads, ${saved.signals} signals`,
-      );
-    } finally {
-      await db.$client.end();
-    }
+    const saved = await saveCampaign(db!, result, { sellerId: ACME_TRUST.id });
+    console.log(
+      `Saved campaign ${saved.campaignId}: ${saved.leads} leads, ${saved.signals} signals, ${saved.drafts} email drafts`,
+    );
   }
 } catch (error) {
   exitCode = 1;
@@ -157,6 +231,7 @@ try {
 } finally {
   await tools.close();
   await tracing.shutdown();
+  await db?.$client.end();
 }
 
 process.exit(exitCode);

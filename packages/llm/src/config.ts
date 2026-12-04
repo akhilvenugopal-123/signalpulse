@@ -13,6 +13,16 @@ export const DEFAULT_MODELS: Record<ProviderId, Record<ModelRole, string>> = {
   ollama: { fast: "qwen3:4b", strong: "qwen3:4b" },
 };
 
+/**
+ * Embedding model per provider. gemini-embedding-001 embeds a whole batch in one request (one
+ * vector per text), which keeps indexing to a single call on the free tier. nomic-embed-text is
+ * 274 MB and natively 768-dimensional.
+ */
+export const DEFAULT_EMBEDDING_MODELS: Record<ProviderId, string> = {
+  gemini: "gemini-embedding-001",
+  ollama: "nomic-embed-text",
+};
+
 export const DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434";
 
 /**
@@ -33,12 +43,14 @@ export type LLMConfig =
       provider: "gemini";
       apiKey: string;
       models: Record<ModelRole, string>;
+      embeddingModel: string;
       requestsPerMinute: number;
     }
   | {
       provider: "ollama";
       host: string;
       models: Record<ModelRole, string>;
+      embeddingModel: string;
       contextLength: number;
     };
 
@@ -56,8 +68,10 @@ function value(env: Env, name: string): string | undefined {
  *   GEMINI_API_KEY       personal Google AI Studio key
  *   GEMINI_MODEL_FAST    / GEMINI_MODEL_STRONG
  *   GEMINI_RPM           requests per minute to allow, default 14
+ *   GEMINI_EMBEDDING_MODEL  default gemini-embedding-001
  *   OLLAMA_HOST          default http://127.0.0.1:11434
  *   OLLAMA_MODEL_FAST    / OLLAMA_MODEL_STRONG
+ *   OLLAMA_EMBEDDING_MODEL  default nomic-embed-text
  *   OLLAMA_NUM_CTX       context window in tokens, default 16384
  *
  * `provider` overrides LLM_PROVIDER, e.g. for a --provider flag.
@@ -92,6 +106,7 @@ export function loadLLMConfig(env: Env = process.env, provider?: ProviderId): LL
         fast: value(env, "GEMINI_MODEL_FAST") ?? DEFAULT_MODELS.gemini.fast,
         strong: value(env, "GEMINI_MODEL_STRONG") ?? DEFAULT_MODELS.gemini.strong,
       },
+      embeddingModel: value(env, "GEMINI_EMBEDDING_MODEL") ?? DEFAULT_EMBEDDING_MODELS.gemini,
     };
   }
 
@@ -110,6 +125,7 @@ export function loadLLMConfig(env: Env = process.env, provider?: ProviderId): LL
       fast: value(env, "OLLAMA_MODEL_FAST") ?? DEFAULT_MODELS.ollama.fast,
       strong: value(env, "OLLAMA_MODEL_STRONG") ?? DEFAULT_MODELS.ollama.strong,
     },
+    embeddingModel: value(env, "OLLAMA_EMBEDDING_MODEL") ?? DEFAULT_EMBEDDING_MODELS.ollama,
     contextLength,
   };
 }

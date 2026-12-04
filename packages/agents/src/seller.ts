@@ -15,6 +15,25 @@ export interface QualificationCriterion {
   disqualifyIf: readonly string[];
   /** "trust": only the company's own security or trust page counts as evidence. */
   evidenceFrom: "trust" | "any";
+  /**
+   * The quote must contain one of these (case-insensitive), so a quote about something else
+   * can't answer the question: "SOC 2: not yet" is no evidence about ISO 27001.
+   */
+  mentions: readonly string[];
+}
+
+/** How the seller's outreach emails must read. The critic's rule checks enforce it in code. */
+export interface OutreachStyle {
+  /** Longest email body, in words. */
+  maxWords: number;
+  /** Longest subject line, in words. */
+  maxSubjectWords: number;
+  /** Phrases that make an email sound like spam or hype (matched case-insensitively). */
+  bannedPhrases: readonly string[];
+  /** Placeholders the sending tool fills in; no other placeholder may appear. */
+  mergeFields: readonly string[];
+  /** What the email asks for, e.g. "a 20-minute call". */
+  callToAction: string;
 }
 
 export interface SellerProfile {
@@ -27,6 +46,7 @@ export interface SellerProfile {
   /** Words that mark a relevant open role (used in the lead score). */
   relevantHiring: readonly string[];
   qualification: readonly QualificationCriterion[];
+  outreach: OutreachStyle;
 }
 
 export const UNKNOWN = "unknown";
@@ -60,6 +80,7 @@ export const ACME_TRUST: SellerProfile = {
       // Mid-audit or already certified: it has bought (or built) what Acme Trust sells.
       disqualifyIf: ["in_progress", "certified"],
       evidenceFrom: "trust",
+      mentions: ["soc 2", "soc2"],
     },
     {
       id: "iso27001",
@@ -67,6 +88,33 @@ export const ACME_TRUST: SellerProfile = {
       answers: ["no", "in_progress", "certified"],
       disqualifyIf: [],
       evidenceFrom: "trust",
+      mentions: ["iso 27001", "iso27001", "iso/iec 27001"],
     },
   ],
+  outreach: {
+    maxWords: 120,
+    maxSubjectWords: 8,
+    bannedPhrases: [
+      "hope this finds you well",
+      "i came across",
+      "touch base",
+      "circle back",
+      "synergy",
+      "leverage",
+      "game-changer",
+      "game changer",
+      "revolutionary",
+      "best-in-class",
+      "world-class",
+      "cutting-edge",
+      "seamless",
+      "robust",
+      "guarantee",
+      "act now",
+      "limited time",
+      "just following up",
+    ],
+    mergeFields: ["{{first_name}}", "{{sender_name}}"],
+    callToAction: "a 20-minute call",
+  },
 };

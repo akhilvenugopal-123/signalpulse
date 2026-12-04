@@ -55,6 +55,7 @@ export const answerKeys: readonly AnswerKey[] = [
       "Series A in August 2026, launched an Enterprise plan, signed its first US enterprise " +
       "customer, and is hiring its first security lead. SOC 2 is only planned.",
     compliance: "clear",
+    bestCaseStudies: ["deskhive-soc2-us-retail"],
     expectedSignals: [
       {
         type: "funding",
@@ -203,6 +204,7 @@ export const answerKeys: readonly AnswerKey[] = [
       "preparing for its first SOC 2 audit. Already in Acme Trust's CRM pipeline, so it must be " +
       "removed before outreach.",
     compliance: "in_pipeline",
+    bestCaseStudies: ["billcrest-iso27001-eu"],
     expectedSignals: [
       {
         type: "funding",
@@ -261,6 +263,7 @@ export const answerKeys: readonly AnswerKey[] = [
       "Series A in June 2026, Enterprise plan with SSO and SCIM, signed a US staffing firm, hiring " +
       "an information security engineer. Its trust page says SOC 2: not yet.",
     compliance: "clear",
+    bestCaseStudies: ["hirelane-soc2-us-staffing"],
     expectedSignals: [
       {
         type: "funding",

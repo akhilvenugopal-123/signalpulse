@@ -134,7 +134,8 @@ export interface QualificationCheck {
 /**
  * Qualification answers decide whether a lead is ruled out, so they get the same treatment as
  * signals: a claimed answer stands only if its quote is on a page read during the run (the
- * company's trust page, when the criterion says so). Anything else becomes "unknown".
+ * company's trust page, when the criterion says so) and the quote is about the question (it
+ * names the topic). Anything else becomes "unknown".
  */
 export function checkQualification(input: {
   seller: SellerProfile;
@@ -163,6 +164,10 @@ export function checkQualification(input: {
     }
     if (!quoteAppears(given.evidence, [page.title ?? "", page.text].join("\n")).found) {
       return downgrade("the quote doesn't appear on the cited page");
+    }
+    const quote = normalizeForMatch(given.evidence);
+    if (!criterion.mentions.some((term) => quote.includes(normalizeForMatch(term)))) {
+      return downgrade(`the quote doesn't mention ${criterion.mentions[0]!.toUpperCase()}`);
     }
     return { ...base, answer: claimed, verified: true, evidence: given.evidence, sourceUrl };
   });

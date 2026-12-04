@@ -25,32 +25,35 @@ export function backoffDelay(attempt: number, baseDelayMs: number, random = Math
 }
 
 /**
- * Wraps a provider so rate limits and outages are retried. Only LLMErrors the adapter marked
- * retryable are retried; a bad key, an unknown model or a used-up daily quota fail at once.
+ * Calls `fn`, retrying rate limits and outages. Only LLMErrors the adapter marked retryable are
+ * retried; a bad key, an unknown model or a used-up daily quota fail at once.
  */
-export function withRetry(provider: LLMProvider, options: RetryOptions = {}): LLMProvider {
+export async function retryCall<T>(fn: () => Promise<T>, options: RetryOptions = {}): Promise<T> {
   const maxAttempts = options.maxAttempts ?? 3;
   const baseDelayMs = options.baseDelayMs ?? 1_000;
   const maxDelayMs = options.maxDelayMs ?? 65_000;
   const sleep = options.sleep ?? defaultSleep;
 
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!(error instanceof LLMError) || !error.retryable || attempt >= maxAttempts) {
+        throw error;
+      }
+      const delayMs = error.retryAfterMs ?? backoffDelay(attempt, baseDelayMs);
+      if (delayMs > maxDelayMs) throw error;
+      options.onRetry?.({ attempt, delayMs, error });
+      await sleep(delayMs);
+    }
+  }
+}
+
+/** Wraps a provider so every completion goes through retryCall. */
+export function withRetry(provider: LLMProvider, options: RetryOptions = {}): LLMProvider {
   return {
     id: provider.id,
     modelFor: (role) => provider.modelFor(role),
-    async complete(request) {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          return await provider.complete(request);
-        } catch (error) {
-          if (!(error instanceof LLMError) || !error.retryable || attempt >= maxAttempts) {
-            throw error;
-          }
-          const delayMs = error.retryAfterMs ?? backoffDelay(attempt, baseDelayMs);
-          if (delayMs > maxDelayMs) throw error;
-          options.onRetry?.({ attempt, delayMs, error });
-          await sleep(delayMs);
-        }
-      }
-    },
+    complete: (request) => retryCall(() => provider.complete(request), options),
   };
 }

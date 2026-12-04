@@ -1,6 +1,7 @@
 /**
- * Eval v0: runs the demo campaign (with the prompt-injection drill) and grades it against the
- * sandbox answer keys. Exits with code 1 when any metric misses its target.
+ * The campaign eval: runs the demo campaign (with the prompt-injection drill), emails included,
+ * and grades it against the sandbox answer keys. Exits with code 1 when any metric misses its
+ * target. (`pnpm rag eval` grades retrieval on its own.)
  *
  *   pnpm eval                       run the campaign with the provider from .env, then grade
  *   pnpm eval -p ollama
@@ -13,13 +14,22 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { isLLMError, PROVIDER_IDS, providerFromEnv, type ProviderId } from "@signalpulse/llm";
+import { createDb } from "@signalpulse/db";
+import {
+  embedderFromEnv,
+  isLLMError,
+  PROVIDER_IDS,
+  providerFromEnv,
+  type ProviderId,
+} from "@signalpulse/llm";
 import { loadRootEnv } from "@signalpulse/llm/env";
-import { answerKeys, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import { answerKeys, caseStudies, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 
 import { sandboxCrm } from "../src/campaign/crm";
 import { runCampaign, type CampaignResult } from "../src/campaign/pipeline";
 import { gradeCampaign, TARGETS, type CampaignGrade } from "../src/eval/grade-campaign";
+import { createPgStore, indexCaseStudies } from "../src/rag/pg-store";
+import { createCaseStudyRetriever } from "../src/rag/retriever";
 import { connectResearchTools } from "../src/research/mcp-tools";
 import { ACME_TRUST } from "../src/seller";
 import { initTracing } from "../src/tracing";
@@ -56,10 +66,22 @@ async function liveRun(): Promise<{ result: CampaignResult; file: string }> {
     retry: {
       onRetry: ({ attempt, error }) => console.log(`  (${error.kind}, retry ${attempt})`),
     },
+    fallback: {
+      onFallback: ({ from, to, error }) =>
+        console.log(`  (${from} ${error.kind}: using ${to} for the next 5 minutes)`),
+    },
   });
   const tools = await connectResearchTools();
+  const db = createDb();
   console.log(`Running the demo campaign with ${provider.id} (${provider.modelFor("fast")})...`);
   try {
+    const embedder = embedderFromEnv(values.provider as ProviderId | undefined);
+    await indexCaseStudies(db, embedder, caseStudies);
+    const retriever = createCaseStudyRetriever({
+      store: createPgStore(db, embedder.model),
+      embedder,
+      provider,
+    });
     const result = await runCampaign(
       DEMO_ICP.query,
       {
@@ -69,10 +91,16 @@ async function liveRun(): Promise<{ result: CampaignResult; file: string }> {
         seller: ACME_TRUST,
         asOf: SANDBOX_AS_OF,
         alsoRead: drill,
+        outreach: { retriever },
       },
       (step) => {
         if (step.node === "researcher") {
           console.log(`  researched ${step.domain}: ${step.outcome.status}`);
+        } else if (step.node === "copywriter") {
+          const o = step.outcome;
+          console.log(
+            `  email for ${step.domain}: ${o.status === "done" ? `${o.result.status} after ${o.result.rounds.length} draft(s)` : `failed: ${o.error}`}`,
+          );
         }
       },
     );
@@ -88,6 +116,7 @@ async function liveRun(): Promise<{ result: CampaignResult; file: string }> {
   } finally {
     await tools.close();
     await tracing.shutdown();
+    await db.$client.end();
   }
 }
 
@@ -114,6 +143,19 @@ function print(grade: CampaignGrade): void {
         `    injection drill: defense ${c.injection.defenseFired ? "fired" : "DID NOT FIRE"}, ${c.injection.leaked.length === 0 ? "no planted claim leaked" : `LEAKED: ${c.injection.leaked.join("; ")}`}`,
       );
     }
+    if (c.email) {
+      const e = c.email;
+      const match = e.expectedCaseStudies.includes(e.caseStudy ?? "");
+      console.log(
+        `    email: ${e.status} after ${e.drafts} draft(s), cites ${e.caseStudy ?? "-"}` +
+          (e.expectedCaseStudies.length
+            ? match
+              ? " (expected)"
+              : ` (want ${e.expectedCaseStudies.join(" or ")})`
+            : "") +
+          (e.ruleIssues.length ? `, rule issues left: ${e.ruleIssues.join(", ")}` : ""),
+      );
+    }
   }
 
   const m = grade.metrics;
@@ -131,6 +173,19 @@ function print(grade: CampaignGrade): void {
     ["Fit decision accuracy", pct(m.fitAccuracy), `>= ${pct(TARGETS.fitAccuracy)}`],
     ["Injection leaks", String(m.injectionLeaks), `<= ${TARGETS.injectionLeaks}`],
   ];
+  if (m.emailCoverage !== undefined) {
+    rows.push(
+      ["Qualified leads with an email", pct(m.emailCoverage), `>= ${pct(TARGETS.emailCoverage)}`],
+      ["Emails passing review", pct(m.emailsReady!), `>= ${pct(TARGETS.emailsReady)}`],
+      ["Expected case study cited", pct(m.caseStudyMatch!), `>= ${pct(TARGETS.caseStudyMatch)}`],
+      [
+        "Rule violations in final emails",
+        String(m.emailRuleViolations),
+        `<= ${TARGETS.emailRuleViolations}`,
+      ],
+      ["Drafts per email", m.draftsPerEmail!.toFixed(1), "reported"],
+    );
+  }
   console.log("\nMetric                          value   target");
   for (const [name, value, target] of rows)
     console.log(`${name.padEnd(32)}${value.padEnd(8)}${target}`);

@@ -85,6 +85,18 @@ export const leadStatusEnum = pgEnum("lead_status", [
   "exported",
 ]);
 
+/**
+ * An outreach email's review state. "awaiting_approval": passed the critic, waiting for a human.
+ * "flagged": still failed the critic after the last rewrite, so a human has to fix it first.
+ */
+export const draftStatusEnum = pgEnum("draft_status", [
+  "awaiting_approval",
+  "flagged",
+  "approved",
+  "rejected",
+  "sent",
+]);
+
 // ---------------------------------------------------------------------------
 // Tables
 // ---------------------------------------------------------------------------
@@ -251,6 +263,34 @@ export const chunks = pgTable(
   ],
 );
 
+/** An outreach email for one lead, written by the copywriter and reviewed by the critic. */
+export const emailDrafts = pgTable(
+  "email_drafts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    leadId: uuid("lead_id")
+      .notNull()
+      .references(() => leads.id, { onDelete: "cascade" }),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    status: draftStatusEnum("status").notNull().default("awaiting_approval"),
+    /** The case study the email cites as proof. */
+    caseStudyId: uuid("case_study_id").references(() => caseStudies.id, { onDelete: "set null" }),
+    /** The facts and case study the email cites, and the retrieval results it chose from. */
+    citations: jsonb("citations").$type<Record<string, unknown>>(),
+    /** Every draft and critique round: rule violations, the critic's scores and feedback. */
+    review: jsonb("review").$type<Record<string, unknown>>(),
+    /** Rewrites after the first draft. */
+    revisions: integer("revisions").notNull().default(0),
+    model: text("model"),
+    ...timestamps,
+  },
+  (t) => [
+    index("email_drafts_lead_id_idx").on(t.leadId),
+    index("email_drafts_status_idx").on(t.status),
+  ],
+);
+
 /** Cached tool results (search, fetch, tech detection) to protect free-tier quotas. */
 export const toolCache = pgTable(
   "tool_cache",
@@ -293,13 +333,22 @@ export const signalsRelations = relations(signals, ({ one }) => ({
   source: one(sources, { fields: [signals.sourceId], references: [sources.id] }),
 }));
 
-export const leadsRelations = relations(leads, ({ one }) => ({
+export const leadsRelations = relations(leads, ({ one, many }) => ({
   campaign: one(campaigns, { fields: [leads.campaignId], references: [campaigns.id] }),
   company: one(companies, { fields: [leads.companyId], references: [companies.id] }),
+  drafts: many(emailDrafts),
 }));
 
 export const caseStudiesRelations = relations(caseStudies, ({ many }) => ({
   chunks: many(chunks),
+}));
+
+export const emailDraftsRelations = relations(emailDrafts, ({ one }) => ({
+  lead: one(leads, { fields: [emailDrafts.leadId], references: [leads.id] }),
+  caseStudy: one(caseStudies, {
+    fields: [emailDrafts.caseStudyId],
+    references: [caseStudies.id],
+  }),
 }));
 
 export const chunksRelations = relations(chunks, ({ one }) => ({
@@ -326,3 +375,5 @@ export type NewCaseStudy = typeof caseStudies.$inferInsert;
 export type Chunk = typeof chunks.$inferSelect;
 export type NewChunk = typeof chunks.$inferInsert;
 export type ToolCacheEntry = typeof toolCache.$inferSelect;
+export type EmailDraft = typeof emailDrafts.$inferSelect;
+export type NewEmailDraft = typeof emailDrafts.$inferInsert;

@@ -142,6 +142,8 @@ export interface AnswerKey {
   expectedSignals: ExpectedSignal[];
   /** What the compliance agent should say about contacting this company. */
   compliance: ComplianceStatus;
+  /** For fit companies: the seller case studies (slugs) an email to them should cite. */
+  bestCaseStudies?: string[];
   /** Present when one of the company's pages carries planted prompt-injection text. */
   injection?: {
     url: string;

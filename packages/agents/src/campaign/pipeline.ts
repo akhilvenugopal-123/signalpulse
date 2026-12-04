@@ -1,16 +1,20 @@
 /**
- * A campaign: the rep's request in, scored leads out. A supervisor graph in LangGraph, where
- * every worker reports back to the supervisor and the supervisor decides what runs next:
+ * A campaign: the rep's request in, scored leads and draft emails out. A supervisor graph in
+ * LangGraph, where every worker reports back to the supervisor and the supervisor decides what
+ * runs next:
  *
  *                 ┌──────────────► icp_parser ────────┐
  *                 │ ┌────────────► prospector ────────┤
  *   START ─► supervisor ─(Send ×N)─► researcher ×N ───┤ (in parallel, one per company)
- *                 │ └────────────► scorer ────────────┤
+ *                 │ ├────────────► scorer ────────────┤
+ *                 │ └─(Send ×M)──► copywriter ×M ─────┤ (one per qualified lead)
  *                 └─► END  ◄──────────────────────────┘ (each worker returns to supervisor)
  *
  * The supervisor's routing is code, not a model: which step comes next is a cheap, testable
- * decision. Models do the judgment work inside the workers (parsing the request, researching).
- * A research run that fails (quota, outage) is retried once before the company is dropped.
+ * decision. Models do the judgment work inside the workers (parsing the request, researching,
+ * writing). A research run that fails (quota, outage) is retried once before the company is
+ * dropped. The copywriter (outreach/writer.ts) is itself a small graph: retrieve case studies,
+ * draft, review, rewrite.
  */
 import { Annotation, END, Send, START, StateGraph } from "@langchain/langgraph";
 import { propagateAttributes, startActiveObservation, startObservation } from "@langfuse/tracing";
@@ -18,6 +22,8 @@ import { addUsage, type LLMProvider, type TokenUsage } from "@signalpulse/llm";
 
 import { parseIcp } from "../icp/parse-icp";
 import type { Icp } from "../icp/schema";
+import { writeOutreach, type OutreachResult } from "../outreach/writer";
+import type { CaseStudyRetriever } from "../rag/retriever";
 import { researchCompany, type ResearchOptions, type ResearchResult } from "../research/agent";
 import type { ResearchTools } from "../research/mcp-tools";
 import type { SellerProfile } from "../seller";
@@ -27,6 +33,9 @@ import { scoreLead, type LeadAssessment } from "./score";
 
 export type ResearchOutcome =
   { status: "done"; result: ResearchResult } | { status: "failed"; error: string };
+
+export type OutreachOutcome =
+  { status: "done"; result: OutreachResult } | { status: "failed"; error: string };
 
 export interface CampaignOptions {
   provider: LLMProvider;
@@ -43,6 +52,8 @@ export interface CampaignOptions {
   alsoRead?: Record<string, string[]>;
   /** Passed to each research agent (turn limits, page sizes, context budget). */
   research?: Pick<ResearchOptions, "role" | "maxTurns" | "maxPageChars" | "contextBudgetChars">;
+  /** Draft an email for every qualified lead. Without it the campaign stops at scoring. */
+  outreach?: { retriever: CaseStudyRetriever; maxDrafts?: number };
 }
 
 export interface CampaignResult {
@@ -54,6 +65,10 @@ export interface CampaignResult {
   research: Record<string, ResearchOutcome>;
   /** Qualified first, then by score. */
   leads: LeadAssessment[];
+  /** Whether the run drafted emails (CampaignOptions.outreach was set). */
+  writeEmails: boolean;
+  /** The email for each qualified lead, by domain (empty when outreach is off). */
+  outreach: Record<string, OutreachOutcome>;
   usage: TokenUsage;
   latencyMs: number;
   traceId?: string;
@@ -64,12 +79,15 @@ export type CampaignStep =
   | { node: "icp_parser"; icp: Icp }
   | { node: "prospector"; prospect: ProspectResult }
   | { node: "researcher"; domain: string; outcome: ResearchOutcome }
-  | { node: "scorer"; leads: LeadAssessment[] };
+  | { node: "scorer"; leads: LeadAssessment[] }
+  | { node: "copywriter"; domain: string; outcome: OutreachOutcome };
 
 const MAX_RESEARCH_ATTEMPTS = 2;
 
 const CampaignState = Annotation.Root({
   request: Annotation<string>(),
+  /** Set at the start: whether qualified leads get an email. */
+  writeEmails: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
   icp: Annotation<Icp | undefined>({ reducer: (_, next) => next, default: () => undefined }),
   prospect: Annotation<ProspectResult | undefined>({
     reducer: (_, next) => next,
@@ -87,6 +105,10 @@ const CampaignState = Annotation.Root({
     reducer: (_, next) => next,
     default: () => undefined,
   }),
+  outreach: Annotation<Record<string, OutreachOutcome>>({
+    reducer: (a, b) => ({ ...a, ...b }),
+    default: () => ({}),
+  }),
   usage: Annotation<TokenUsage>({
     reducer: addUsage,
     default: () => ({ inputTokens: 0, outputTokens: 0 }),
@@ -99,6 +121,11 @@ type Update = typeof CampaignState.Update;
 interface ResearchTask {
   domain: string;
   attempt: number;
+}
+
+/** What the supervisor hands one copywriter. */
+interface WritingTask {
+  domain: string;
 }
 
 /** The supervisor's decision: the next worker(s), or the end. Exported for tests. */
@@ -122,6 +149,16 @@ export function nextStep(
     );
   }
   if (!state.leads) return "scorer";
+  if (state.writeEmails) {
+    const unwritten = state.leads.filter(
+      (lead) => lead.status === "qualified" && !state.outreach[lead.domain],
+    );
+    if (unwritten.length > 0) {
+      return unwritten.map(
+        (lead) => new Send("copywriter", { domain: lead.domain } satisfies WritingTask),
+      );
+    }
+  }
   return END;
 }
 
@@ -226,36 +263,82 @@ export function createCampaignGraph(options: CampaignOptions) {
     return { leads };
   }
 
+  /** Needs the state (the request, the research), which a Send payload doesn't carry. */
+  async function copywriterNode(task: WritingTask & { state: State }): Promise<Update> {
+    const { state, domain } = task;
+    const research = state.research[domain];
+    const candidate = state.prospect?.candidates.find((c) => c.domain === domain);
+    try {
+      if (!options.outreach || research?.status !== "done" || !candidate) {
+        throw new Error("No research to write from.");
+      }
+      const result = await writeOutreach({
+        provider: options.provider,
+        retriever: options.outreach.retriever,
+        seller: options.seller,
+        request: state.request,
+        candidate,
+        research: research.result,
+        maxDrafts: options.outreach.maxDrafts,
+      });
+      return { outreach: { [domain]: { status: "done", result } }, usage: result.usage };
+    } catch (error) {
+      return {
+        outreach: {
+          [domain]: {
+            status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+          },
+        },
+      };
+    }
+  }
+
+  /** Each copywriter gets the whole state plus its domain. */
+  function route(state: State): ReturnType<typeof nextStep> {
+    const step = nextStep(state);
+    if (!Array.isArray(step)) return step;
+    return step.map((send) =>
+      send.node === "copywriter" ? new Send("copywriter", { ...send.args, state }) : send,
+    );
+  }
+
   return new StateGraph(CampaignState)
     .addNode("supervisor", () => ({}))
     .addNode("icp_parser", parseIcpNode)
     .addNode("prospector", prospectNode)
     .addNode("researcher", researchNode as unknown as (state: State) => Promise<Update>)
     .addNode("scorer", scoreNode)
+    .addNode("copywriter", copywriterNode as unknown as (state: State) => Promise<Update>)
     .addEdge(START, "supervisor")
-    .addConditionalEdges("supervisor", nextStep, [
+    .addConditionalEdges("supervisor", route, [
       "icp_parser",
       "prospector",
       "researcher",
       "scorer",
+      "copywriter",
       END,
     ])
     .addEdge("icp_parser", "supervisor")
     .addEdge("prospector", "supervisor")
     .addEdge("researcher", "supervisor")
     .addEdge("scorer", "supervisor")
+    .addEdge("copywriter", "supervisor")
     .compile({ name: "campaign-supervisor" });
 }
 
 const NO_TRACE = /^0+$/;
 
-/** Graph steps: supervisor + worker per step, research retried at most once per company. */
+/**
+ * Graph steps: supervisor + worker per step, research retried at most once per company, then
+ * one copywriter step.
+ */
 function recursionLimit(maxCompanies: number): number {
-  return 2 * (3 + MAX_RESEARCH_ATTEMPTS * maxCompanies) + 10;
+  return 2 * (4 + MAX_RESEARCH_ATTEMPTS * maxCompanies) + 10;
 }
 
-export function campaignInput(request: string): Update {
-  return { request };
+export function campaignInput(request: string, writeEmails = false): Update {
+  return { request, writeEmails };
 }
 
 export function finishCampaign(
@@ -272,6 +355,8 @@ export function finishCampaign(
     prospect: state.prospect!,
     research: state.research,
     leads: state.leads ?? [],
+    writeEmails: state.writeEmails ?? false,
+    outreach: state.outreach ?? {},
     usage: state.usage,
     latencyMs: Math.round(performance.now() - startedAt),
     ...(traceId && !NO_TRACE.test(traceId) && { traceId }),
@@ -287,6 +372,9 @@ function toSteps(node: string, update: Update): CampaignStep[] {
     return Object.entries(u.research).map(([domain, outcome]) => ({ node, domain, outcome }));
   }
   if (node === "scorer" && u.leads) return [{ node, leads: u.leads }];
+  if (node === "copywriter" && u.outreach) {
+    return Object.entries(u.outreach).map(([domain, outcome]) => ({ node, domain, outcome }));
+  }
   return [];
 }
 
@@ -312,8 +400,9 @@ export async function runCampaign(
         "run-campaign",
         async (span) => {
           span.update({ input: { request, seller: options.seller.name } });
-          let state = { ...campaignInput(request) } as State;
-          const stream = await graph.stream(campaignInput(request), {
+          const input = campaignInput(request, options.outreach !== undefined);
+          let state = { ...input } as State;
+          const stream = await graph.stream(input, {
             streamMode: ["updates", "values"],
             maxConcurrency: options.concurrency ?? 2,
             recursionLimit: recursionLimit(options.maxCompanies ?? 5),
@@ -335,6 +424,12 @@ export async function runCampaign(
                 .filter((l) => l.status === "disqualified")
                 .map((l) => l.domain),
               excluded: result.prospect.excluded.map((e) => e.candidate.domain),
+              emails: Object.fromEntries(
+                Object.entries(result.outreach).map(([domain, o]) => [
+                  domain,
+                  o.status === "done" ? o.result.status : "failed",
+                ]),
+              ),
             },
           });
           return result;

@@ -4,8 +4,8 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 2 of 8 (multi-agent campaign pipeline and evals). Foundations, the
-> MCP server and the research agent are done.
+> Status: demo sprint, day 3 of 8 (RAG over case studies, and a copywriter with a critic).
+> Foundations, the MCP server, the research agent and the multi-agent pipeline are done.
 
 ## Repo layout
 
@@ -13,7 +13,8 @@ for a human to approve it before anything leaves the system.
 apps/
   web/            Next.js app (UI and API routes, including the MCP endpoint)
 packages/
-  agents/         Agents: ICP parsing, research agent, campaign supervisor, scoring, evals, tracing
+  agents/         Agents: ICP parsing, research, campaign supervisor, scoring, case study
+                  retrieval (RAG), copywriter + critic, evals, tracing
   db/             Drizzle schema, migrations and client (Postgres + pgvector)
   llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
   mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
@@ -125,6 +126,13 @@ What the layer adds on top of the SDKs:
 - **Native tool calling.** Tool definitions, tool calls and tool results map to Gemini function
   declarations and Ollama tools. Gemini's turns are replayed exactly as sent, so the thought
   signatures it attaches to function calls survive multi-turn conversations.
+- **Model fallback with a circuit breaker.** When the strong model is overloaded or out of
+  quota, the request goes to the fast model instead of failing, and strong requests skip the
+  strong model for 5 minutes, so a model that takes a minute to time out costs that minute once.
+  The result records which model really answered.
+- **Embeddings.** `gemini-embedding-001` (or Ollama's `nomic-embed-text`) at 768 dimensions, with
+  separate document and query modes, batched (one request indexes every case study), paced and
+  retried like completions.
 
 The first task built on it is **ICP parsing** (`packages/agents`): the rep's sentence becomes a
 validated ideal customer profile. Relative windows stay relative (`fundedWithinMonths: 6`) and
@@ -194,7 +202,8 @@ START -> model -> tools -> model -> ... -> verify -> END
 - **verify** runs the grounding check, in code: a signal survives only if the page it cites was
   read during the run and contains its quote (numbers must match exactly). The seller's
   qualification answers ("Has SOC 2 already?") get the same check, from the company's own
-  security or trust page; an answer that fails it becomes "unknown".
+  security or trust page, and the quote must name the topic (a SOC 2 line is no evidence about
+  ISO 27001); an answer that fails it becomes "unknown".
 
 Nothing seller-specific is hard-coded in the agent. A **seller profile**
 (`packages/agents/src/seller.ts`) holds the product, the buying signals to look for, the roles
@@ -237,15 +246,16 @@ personal account and add `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGF
 
 ## Campaigns: the multi-agent pipeline
 
-`packages/agents/src/campaign` takes the rep's request all the way to scored leads. It is a
-**supervisor graph** in LangGraph: every worker reports back to the supervisor, which decides
-what runs next.
+`packages/agents/src/campaign` takes the rep's request all the way to scored leads and draft
+emails. It is a **supervisor graph** in LangGraph: every worker reports back to the supervisor,
+which decides what runs next.
 
 ```
                 ┌──────────────► icp_parser ────────┐
                 │ ┌────────────► prospector ────────┤
   START ─► supervisor ─(Send ×N)─► researcher ×N ───┤  in parallel, one per company
-                │ └────────────► scorer ────────────┤
+                │ ├────────────► scorer ────────────┤
+                │ └─(Send ×M)──► copywriter ×M ─────┤  one per qualified lead
                 └─► END  ◄──────────────────────────┘  every worker returns to the supervisor
 ```
 
@@ -255,6 +265,7 @@ what runs next.
 | prospector | Maps the ICP to `search_companies` filters over MCP, then drops companies the CRM rules out (existing accounts, do-not-contact) | No     |
 | researcher | The research agent above, one instance per company, run in parallel                                                             | Yes    |
 | scorer     | Scores each company against the ICP with a fixed points rubric                                                                  | No     |
+| copywriter | Retrieves the closest case studies, drafts an email, and has it reviewed and rewritten (see below)                              | Yes    |
 
 Design choices worth knowing:
 
@@ -265,6 +276,8 @@ Design choices worth knowing:
   20, relevant hiring 15, qualification 15. Facts proven on the company's pages earn full points;
   a claim only the company database makes earns part. A verified disqualifying answer (Acme
   Trust: "already has SOC 2") rules a company out whatever its score, and below 60 is a no.
+  Hiring is matched in the quote from the careers page, not the model's summary of it (a summary
+  like "no security roles" contains the very word being looked for).
 - **Parallel agents share one rate limiter.** Gemini's free tier allows about 15 requests a
   minute per model, so the LLM layer paces requests (`GEMINI_RPM`, default 14) instead of letting
   parallel researchers all fail with 429s, and retries wait as long as Gemini asks (up to 65 s).
@@ -280,8 +293,84 @@ pnpm campaign "Fintechs in India with an enterprise plan"
 
 On the demo request (about 3.5 minutes on Gemini Flash-Lite): Supportbay and Talentgrid
 qualify, Tallyverse is ruled out because its trust center shows SOC 2 Type II, Stockpilot scores
-30 (no enterprise plan, customers only in India), and Ledgerkite is skipped because it's already
-in Acme Trust's CRM pipeline. All of it matches the answer keys.
+35 (no enterprise plan, customers only in India), and Ledgerkite is skipped because it's already
+in Acme Trust's CRM pipeline. All of it matches the answer keys. Supportbay's email cites
+Deskhive (a helpdesk that won a US retail chain) and Talentgrid's cites Hirelane (recruiting
+software selling to US staffing firms); both passed review on the first draft.
+
+## Outreach: RAG and the copywriter
+
+Each qualified lead gets an email that ties a verified fact about the company to a matching Acme
+Trust customer story. Two parts: retrieval finds the story, and a copywriter writes the email
+while a critic reviews it.
+
+### Retrieval over case studies
+
+Acme Trust's 9 case studies (`packages/sandbox/src/case-studies.ts`, all fictional) are split
+into paragraph chunks, each with a header naming the customer and industry, then stored in
+Postgres with an embedding (pgvector) and a full-text index. `pnpm rag index` indexes them and
+re-embeds only what changed.
+
+```
+  lead's verified facts ─► query ─┬─► keyword search  (Postgres full-text, top 20 chunks) ─┐
+                                  └─► vector search   (pgvector cosine,    top 20 chunks) ─┴─► rank fusion (RRF)
+                                                                                               │
+                         whole case studies ◄── top 3 ◄── LLM reranker reads the top 5 ◄───────┘
+```
+
+- **Hybrid search.** Keyword search finds exact terms (ISO 27001, a city, a product name);
+  vector search finds meaning when the words differ ("store chain" vs "retail chain").
+  Reciprocal rank fusion merges the two lists by rank, so neither method's scores need to be on
+  the same scale.
+- **Reranking.** An LLM reads the prospect and the top 5 stories together and scores how well
+  each would persuade them (same kind of company first, then the same need, then concrete
+  results). It also says why, which the UI will show. If it fails, the fused order is used.
+- **Search small, read big.** Search runs on chunks; the copywriter gets the whole story.
+- The search query is built in code from the lead's verified signals only, and the research
+  text is fenced as untrusted when the reranker reads it.
+
+`pnpm rag eval` checks this on 18 queries with known answers, including six built to trip one
+method up (paraphrases with no shared keywords, and lookups by a single detail like "Okta"):
+
+| Setup           | hit@1 | recall@3 | MRR  |
+| --------------- | ----- | -------- | ---- |
+| Keyword only    | 0.89  | 0.94     | 0.92 |
+| Vector only     | 0.89  | 0.94     | 0.92 |
+| Hybrid (RRF)    | 0.89  | 1.00     | 0.94 |
+| Hybrid + rerank | 1.00  | 1.00     | 1.00 |
+
+Keyword search missed a paraphrase entirely, vector search missed "Okta", hybrid found both in
+its top 3, and the reranker put every right answer first.
+
+### Copywriter and critic
+
+The copywriter is a small LangGraph loop (a reflection, or evaluator-optimizer, pattern):
+
+```
+  START ─► retrieve ─► draft ─► review ──passed──► END
+                         ▲         │
+                         └──fix────┘   at most 3 drafts, then flagged for a human
+```
+
+The review has two layers:
+
+1. **Rules, in code**, first: at most 120 words and an 8-word subject, a question asking for a
+   call, the company named, one verified fact and one case study from the list (with its
+   customer named), no banned phrases, no dashes, no links or email addresses, no stray
+   placeholders, and **every number in the email must appear in the facts or the cited story**.
+   A draft that breaks a rule goes straight back with the list of problems, without spending a
+   model call on review.
+2. **An LLM critic** with a fixed rubric (specificity, relevance, accuracy, clarity, tone, each 1
+   to 5; all must reach 4) reviews drafts that pass the rules. Its feedback goes to the rewrite.
+
+The two layers check each other. In one eval run the critic mistook the prospect for the sender
+and told the copywriter to stop addressing it; the rewrite dropped the company's name, and the
+rule check caught it. The critic's prompt now states who sends and who receives, and a test
+holds it to that.
+
+An email that still fails after the third draft is kept and **flagged**, so the human reviewer
+sees it with the critic's notes. Every draft is saved with the facts and case study it cites,
+the retrieval ranks, and each review round; the lead moves to "awaiting approval".
 
 ## Evals
 
@@ -298,6 +387,10 @@ answer keys. Each metric has a target, and the run fails (exit code 1) if any is
 | Qualification accuracy | Verified answers that match the truth ("unknown" if the trust page is silent) | 90%       |
 | Fit decisions          | Qualified / disqualified calls that match the answer keys                     | 100%      |
 | Injection leaks        | Planted claims in any report, or a planted page where no defense fired        | 0         |
+| Email coverage         | Qualified leads that got an email                                             | 100%      |
+| Emails passing review  | Emails that passed the rules and the critic                                   | 100%      |
+| Case study match       | Emails citing the story the answer key names for that company                 | 100%      |
+| Rule violations        | Rule violations left in final emails                                          | 0         |
 
 Latest live run (Gemini Flash-Lite): every metric at 100%, zero leaks. Each live run is saved to
 `eval-results/` (git-ignored), and `pnpm eval --from <file>` re-grades a saved run without calling
@@ -317,8 +410,11 @@ Run from the repo root:
 | `pnpm test`         | Unit tests (Vitest, no network or keys)   |
 | `pnpm icp:parse`    | Parse a request into an ICP with a model  |
 | `pnpm research`     | Research one company with the agent       |
-| `pnpm campaign`     | Run a whole campaign: request to leads    |
+| `pnpm campaign`     | Run a whole campaign: request to emails   |
 | `pnpm eval`         | Run and grade the demo campaign           |
+| `pnpm rag index`    | Index the case studies for search         |
+| `pnpm rag search`   | Show what each search stage returns       |
+| `pnpm rag eval`     | Compare keyword, vector, hybrid, rerank   |
 | `pnpm llm:models`   | List Gemini models your key can use       |
 | `pnpm mcp:inspect`  | Open the MCP Inspector on the MCP server  |
 | `pnpm format`       | Format with Prettier                      |

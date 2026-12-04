@@ -21,6 +21,22 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
  * 60 s; otherwise it waits until the oldest of those is a minute old. Callers queue in order.
  */
 export function withRateLimit(provider: LLMProvider, options: RateLimitOptions): LLMProvider {
+  const acquire = createRateLimiter(options);
+  return {
+    id: provider.id,
+    modelFor: (role) => provider.modelFor(role),
+    async complete(request) {
+      await acquire();
+      return provider.complete(request);
+    },
+  };
+}
+
+/**
+ * The limiter on its own: call the returned function before each request; it resolves when the
+ * request may start. Used by withRateLimit and by the embedding adapters.
+ */
+export function createRateLimiter(options: RateLimitOptions): () => Promise<void> {
   const limit = Math.max(1, Math.floor(options.requestsPerMinute));
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
@@ -28,7 +44,7 @@ export function withRateLimit(provider: LLMProvider, options: RateLimitOptions):
   let queue: Promise<void> = Promise.resolve();
 
   /** Resolves when this caller may send; the chain keeps callers in arrival order. */
-  function acquire(): Promise<void> {
+  return function acquire(): Promise<void> {
     const turn = queue.then(async () => {
       for (;;) {
         const windowStart = now() - 60_000;
@@ -44,14 +60,5 @@ export function withRateLimit(provider: LLMProvider, options: RateLimitOptions):
     });
     queue = turn.catch(() => {});
     return turn;
-  }
-
-  return {
-    id: provider.id,
-    modelFor: (role) => provider.modelFor(role),
-    async complete(request) {
-      await acquire();
-      return provider.complete(request);
-    },
   };
 }

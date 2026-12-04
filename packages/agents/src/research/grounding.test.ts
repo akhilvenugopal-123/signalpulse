@@ -111,6 +111,24 @@ describe("checkQualification", () => {
     });
   });
 
+  it("downgrades an answer whose quote is about something else", () => {
+    // A real run: the model answered ISO 27001 "no" with the trust page's SOC 2 line.
+    const [, iso] = checkQualification({
+      seller: ACME_TRUST,
+      answers: {
+        iso27001: { answer: "no", evidence: "SOC 2 Type II: planned", sourceUrl: trust },
+      },
+      pages,
+      canonicalUrl: (u) => u,
+    });
+    expect(iso).toMatchObject({
+      claimed: "no",
+      answer: "unknown",
+      verified: false,
+      reason: "the quote doesn't mention ISO 27001",
+    });
+  });
+
   it("treats a missing answer as unknown", () => {
     const [, iso] = checkQualification({
       seller: ACME_TRUST,

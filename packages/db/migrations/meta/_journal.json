@@ -29,6 +29,13 @@
       "when": 1796377318991,
       "tag": "0003_campaign_seller_trace",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796387033547,
+      "tag": "0004_email_drafts",
+      "breakpoints": true
     }
   ]
 }
