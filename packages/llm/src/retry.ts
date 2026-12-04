@@ -6,7 +6,10 @@ export interface RetryOptions {
   maxAttempts?: number;
   /** First backoff delay; doubles each retry. Default 1 s. */
   baseDelayMs?: number;
-  /** Never wait longer than this. A provider asking for more fails fast instead. Default 30 s. */
+  /**
+   * Never wait longer than this. A provider asking for more fails fast instead. Default 65 s:
+   * Gemini's rate-limit windows are a minute long, and it asks for waits up to about that.
+   */
   maxDelayMs?: number;
   /** Injected in tests so they don't really wait. */
   sleep?: (ms: number) => Promise<void>;
@@ -28,7 +31,7 @@ export function backoffDelay(attempt: number, baseDelayMs: number, random = Math
 export function withRetry(provider: LLMProvider, options: RetryOptions = {}): LLMProvider {
   const maxAttempts = options.maxAttempts ?? 3;
   const baseDelayMs = options.baseDelayMs ?? 1_000;
-  const maxDelayMs = options.maxDelayMs ?? 30_000;
+  const maxDelayMs = options.maxDelayMs ?? 65_000;
   const sleep = options.sleep ?? defaultSleep;
 
   return {

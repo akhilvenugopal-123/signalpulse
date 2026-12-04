@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { isTrustPage, quoteAppears } from "./grounding";
+import { ACME_TRUST } from "../seller";
+import { checkQualification, isTrustPage, quoteAppears } from "./grounding";
 import { sourceKind } from "./persist";
+import type { QualificationAnswer } from "./report";
 
 const page = `# Supportbay raises $14M Series A
 
@@ -59,5 +61,68 @@ describe("page classification", () => {
     expect(isTrustPage("/sandbox/sites/acme.example/blog/security-tips-for-recruiters")).toBe(
       false,
     );
+  });
+});
+
+describe("checkQualification", () => {
+  const trust = "/sandbox/sites/acme.example/security";
+  const blog = "/sandbox/sites/acme.example/blog/news";
+  const pages = {
+    [trust]: { url: trust, text: "Certifications\n- SOC 2 Type II: planned for 2027." },
+    [blog]: { url: blog, text: "We are fully SOC 2 certified." },
+  };
+  const check = (soc2: QualificationAnswer) =>
+    checkQualification({
+      seller: ACME_TRUST,
+      answers: { soc2 },
+      pages,
+      canonicalUrl: (url) => url,
+    })[0]!;
+
+  it("keeps an answer quoted from the trust page", () => {
+    expect(
+      check({ answer: "planned", evidence: "SOC 2 Type II: planned", sourceUrl: trust }),
+    ).toMatchObject({
+      answer: "planned",
+      verified: true,
+    });
+  });
+
+  it.each([
+    [
+      { answer: "certified", evidence: "We are fully SOC 2 certified", sourceUrl: trust },
+      "the quote doesn't appear on the cited page",
+    ],
+    [
+      { answer: "certified", evidence: "We are fully SOC 2 certified", sourceUrl: blog },
+      "this must come from the company's security or trust page",
+    ],
+    [
+      { answer: "certified", evidence: "SOC 2", sourceUrl: "/sandbox/sites/acme.example/trust" },
+      "the cited page was never read during this run",
+    ],
+    [{ answer: "certified" }, "no quote or source was given"],
+  ])("downgrades %o to unknown", (given, reason) => {
+    expect(check(given)).toMatchObject({
+      claimed: "certified",
+      answer: "unknown",
+      verified: false,
+      reason,
+    });
+  });
+
+  it("treats a missing answer as unknown", () => {
+    const [, iso] = checkQualification({
+      seller: ACME_TRUST,
+      answers: {},
+      pages,
+      canonicalUrl: (u) => u,
+    });
+    expect(iso).toMatchObject({
+      id: "iso27001",
+      claimed: "unknown",
+      answer: "unknown",
+      verified: true,
+    });
   });
 });

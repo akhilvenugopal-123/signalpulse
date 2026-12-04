@@ -99,6 +99,10 @@ export const campaigns = pgTable("campaigns", {
   icp: jsonb("icp").$type<Record<string, unknown>>(),
   status: campaignStatusEnum("status").notNull().default("draft"),
   mode: dataModeEnum("mode").notNull().default("sandbox"),
+  /** Which seller profile ran it, e.g. "acme-trust". */
+  sellerId: text("seller_id"),
+  /** Langfuse trace of the run, for a "view trace" link. */
+  traceId: text("trace_id"),
   ...timestamps,
 });
 

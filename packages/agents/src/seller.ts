@@ -1,0 +1,72 @@
+/**
+ * Who is selling, and what makes a company worth contacting. Everything seller-specific lives
+ * here: the research prompt, the report's qualification questions and the lead score are all
+ * built from a SellerProfile, so a second seller is a second profile, not new agent code.
+ */
+import { DEMO_SELLER } from "@signalpulse/sandbox";
+
+/** A yes/no-style question the research must answer from evidence, e.g. "Has SOC 2 already?" */
+export interface QualificationCriterion {
+  id: string;
+  question: string;
+  /** Possible answers. "unknown" is always allowed as well. */
+  answers: readonly string[];
+  /** Answers that rule the company out as a prospect. */
+  disqualifyIf: readonly string[];
+  /** "trust": only the company's own security or trust page counts as evidence. */
+  evidenceFrom: "trust" | "any";
+}
+
+export interface SellerProfile {
+  id: string;
+  name: string;
+  product: string;
+  pitch: string;
+  /** What makes a company likely to buy now, in plain words. Steers the research. */
+  buyingSignals: readonly string[];
+  /** Words that mark a relevant open role (used in the lead score). */
+  relevantHiring: readonly string[];
+  qualification: readonly QualificationCriterion[];
+}
+
+export const UNKNOWN = "unknown";
+
+/** A criterion's answers, with "unknown" last. */
+export function answersFor(criterion: QualificationCriterion): [string, ...string[]] {
+  return [...criterion.answers.filter((a) => a !== UNKNOWN), UNKNOWN] as unknown as [
+    string,
+    ...string[],
+  ];
+}
+
+/** The demo's (fictional) seller: compliance automation for SOC 2 and ISO 27001. */
+export const ACME_TRUST: SellerProfile = {
+  id: "acme-trust",
+  name: DEMO_SELLER.name,
+  product: DEMO_SELLER.product,
+  pitch: DEMO_SELLER.pitch,
+  buyingSignals: [
+    "Moving upmarket: an Enterprise plan, SSO/SAML/SCIM, audit logs or data residency",
+    "Named enterprise customers in the US or Europe, who usually ask for a SOC 2 report",
+    "First security or compliance hires, or job posts that mention SOC 2 or ISO 27001",
+    "Fresh funding, which pays for compliance work",
+  ],
+  relevantHiring: ["security", "compliance", "soc 2", "iso 27001", "devsecops", "grc"],
+  qualification: [
+    {
+      id: "soc2",
+      question: "Does the company already have a SOC 2 report?",
+      answers: ["none", "planned", "in_progress", "certified"],
+      // Mid-audit or already certified: it has bought (or built) what Acme Trust sells.
+      disqualifyIf: ["in_progress", "certified"],
+      evidenceFrom: "trust",
+    },
+    {
+      id: "iso27001",
+      question: "Is the company ISO 27001 certified?",
+      answers: ["no", "in_progress", "certified"],
+      disqualifyIf: [],
+      evidenceFrom: "trust",
+    },
+  ],
+};

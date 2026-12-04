@@ -1,6 +1,6 @@
 /**
- * SignalPulse's agents and LLM tasks: turning a rep's request into an ICP, and the research
- * agent that investigates one company over MCP and returns only grounded claims.
+ * SignalPulse's agents: the ICP parser, the research agent, and the campaign supervisor that
+ * runs them (prospecting, parallel research, scoring), plus the eval that grades it.
  */
 export { icpSchema, type Icp } from "./icp/schema";
 export { ICP_SYSTEM_PROMPT, MAX_REQUEST_LENGTH, parseIcp } from "./icp/parse-icp";
@@ -22,10 +22,12 @@ export {
 } from "./research/mcp-tools";
 export {
   checkGrounding,
+  checkQualification,
   quoteAppears,
   type CheckedSignal,
   type GroundingVerdict,
   type PageRecord,
+  type QualificationCheck,
   type TechRecord,
 } from "./research/grounding";
 export {
@@ -35,9 +37,9 @@ export {
   type InjectionFinding,
 } from "./research/sanitize";
 export {
-  researchReport,
+  reportSchemaFor,
   SIGNAL_TYPES,
-  SOC2_STATUSES,
+  type QualificationAnswer,
   type ReportedSignal,
   type ResearchReport,
 } from "./research/report";
@@ -47,5 +49,37 @@ export {
   type AnswerKeyGrade,
   type SignalMatch,
 } from "./research/answer-key";
-export { type Seller } from "./research/prompt";
+export {
+  ACME_TRUST,
+  answersFor,
+  UNKNOWN,
+  type QualificationCriterion,
+  type SellerProfile,
+} from "./seller";
 export { initTracing, langfuseConfigured, type Tracing } from "./tracing";
+
+export {
+  createCampaignGraph,
+  runCampaign,
+  type CampaignOptions,
+  type CampaignResult,
+  type CampaignStep,
+  type ResearchOutcome,
+} from "./campaign/pipeline";
+export {
+  prospect,
+  searchFiltersFor,
+  type Candidate,
+  type ExcludedCompany,
+  type ProspectResult,
+} from "./campaign/prospect";
+export { crmExclusionReason, sandboxCrm, type Crm, type CrmRecord } from "./campaign/crm";
+export { QUALIFY_AT, scoreLead, type LeadAssessment, type ScoreItem } from "./campaign/score";
+export { saveCampaign, type SavedCampaign } from "./campaign/persist";
+export {
+  gradeCampaign,
+  TARGETS,
+  type CampaignGrade,
+  type CompanyGrade,
+} from "./eval/grade-campaign";
+export { normalizeRegions, regionCode } from "./regions";

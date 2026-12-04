@@ -8,7 +8,7 @@ const BUILD_STEPS = [
   { label: "Foundations: repo, Postgres + pgvector, sandbox internet, LLM layer", done: true },
   { label: "MCP research server (sandbox mode)", done: true },
   { label: "Research agent: LangGraph + MCP, injection defense, grounding, Langfuse", done: true },
-  { label: "Multi-agent pipeline (supervisor, ReAct workers) and eval v0", done: false },
+  { label: "Multi-agent pipeline (supervisor, ReAct workers) and eval v0", done: true },
   { label: "RAG: case studies, hybrid search, reranking, critic loop", done: false },
   { label: "Live agent stream (AG-UI) and lead cards", done: false },
   { label: "Human approval queue and memory", done: false },

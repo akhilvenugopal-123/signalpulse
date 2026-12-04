@@ -8,6 +8,7 @@
 export * from "./types";
 export { LLMError, isLLMError, type LLMErrorKind } from "./errors";
 export {
+  DEFAULT_GEMINI_RPM,
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_CONTEXT_LENGTH,
   DEFAULT_OLLAMA_HOST,
@@ -15,6 +16,7 @@ export {
   type LLMConfig,
 } from "./config";
 export { backoffDelay, withRetry, type RetryOptions } from "./retry";
+export { withRateLimit, type RateLimitOptions } from "./rate-limit";
 export {
   generateObject,
   portableJsonSchema,

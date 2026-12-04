@@ -22,3 +22,6 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+
+# eval runs (pnpm eval)
+eval-results/

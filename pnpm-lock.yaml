@@ -299,13 +299,13 @@ importers:
       '@signalpulse/mcp-research':
         specifier: workspace:*
         version: link:../mcp-research
+      '@signalpulse/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
-      '@signalpulse/sandbox':
-        specifier: workspace:*
-        version: link:../sandbox
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4

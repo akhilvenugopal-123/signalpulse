@@ -3,7 +3,8 @@
  * run and actually says it. Runs in code, not in a model, so a confident hallucination (or a
  * claim an injected page talked the model into) can't talk its way past it.
  */
-import type { ReportedSignal } from "./report";
+import { UNKNOWN, type SellerProfile } from "../seller";
+import type { QualificationAnswer, ReportedSignal } from "./report";
 
 /** A page the agent read with fetch_page, as the model saw it (after sanitizing). */
 export interface PageRecord {
@@ -113,5 +114,56 @@ export function checkGrounding(input: GroundingInput): CheckedSignal[] {
     return quote.found
       ? { signal, sourceUrl, verdict: { status: "verified", exactQuote: quote.exact } }
       : reject("the evidence quote doesn't appear on the cited page");
+  });
+}
+
+export interface QualificationCheck {
+  id: string;
+  question: string;
+  /** What the model said. */
+  claimed: string;
+  /** What stands after the check: the claim if verified, otherwise "unknown". */
+  answer: string;
+  verified: boolean;
+  evidence?: string;
+  sourceUrl?: string;
+  /** Why a claimed answer was downgraded to unknown. */
+  reason?: string;
+}
+
+/**
+ * Qualification answers decide whether a lead is ruled out, so they get the same treatment as
+ * signals: a claimed answer stands only if its quote is on a page read during the run (the
+ * company's trust page, when the criterion says so). Anything else becomes "unknown".
+ */
+export function checkQualification(input: {
+  seller: SellerProfile;
+  answers: Record<string, QualificationAnswer>;
+  pages: Record<string, PageRecord>;
+  canonicalUrl: (url: string) => string;
+}): QualificationCheck[] {
+  return input.seller.qualification.map((criterion): QualificationCheck => {
+    const given = input.answers[criterion.id];
+    const claimed = given?.answer ?? UNKNOWN;
+    const base = { id: criterion.id, question: criterion.question, claimed };
+    if (claimed === UNKNOWN) return { ...base, answer: UNKNOWN, verified: true };
+
+    const downgrade = (reason: string): QualificationCheck => ({
+      ...base,
+      answer: UNKNOWN,
+      verified: false,
+      reason,
+    });
+    if (!given?.evidence || !given.sourceUrl) return downgrade("no quote or source was given");
+    const sourceUrl = input.canonicalUrl(given.sourceUrl);
+    const page = input.pages[sourceUrl];
+    if (!page) return downgrade("the cited page was never read during this run");
+    if (criterion.evidenceFrom === "trust" && !isTrustPage(sourceUrl)) {
+      return downgrade("this must come from the company's security or trust page");
+    }
+    if (!quoteAppears(given.evidence, [page.title ?? "", page.text].join("\n")).found) {
+      return downgrade("the quote doesn't appear on the cited page");
+    }
+    return { ...base, answer: claimed, verified: true, evidence: given.evidence, sourceUrl };
   });
 }

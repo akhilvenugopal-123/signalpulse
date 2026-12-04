@@ -20,6 +20,8 @@
     "llm:models": "pnpm --filter @signalpulse/llm models",
     "icp:parse": "pnpm --filter @signalpulse/agents parse-icp",
     "research": "pnpm --filter @signalpulse/agents research",
+    "campaign": "pnpm --filter @signalpulse/agents campaign",
+    "eval": "pnpm --filter @signalpulse/agents eval",
     "mcp:inspect": "pnpm --filter @signalpulse/mcp-research inspect",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
