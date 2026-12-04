@@ -1,7 +1,10 @@
+"use client";
+
 /**
  * One company on the /campaign page, filled in live: found by the prospector, researched (what
  * its researcher is reading right now, then the verified signals with their sources), scored,
- * and, when it qualifies, the email the copywriter wrote and how it was reviewed.
+ * and, when it qualifies, the email the copywriter wrote, how it was reviewed, and the rep's
+ * own review before it's sent.
  */
 import type {
   EmailView,
@@ -10,6 +13,7 @@ import type {
   QualificationView,
 } from "@signalpulse/agents/agui/client";
 
+import { ApprovalStatus, RecipientLine, ReviewControls, type ReviewProps } from "./review";
 import { Badge, Spinner, type Tone } from "./ui";
 
 const STAGES: Record<LeadStage, { label: string; tone: Tone }> = {
@@ -105,9 +109,21 @@ const EMAIL_STAGES: Record<EmailView["stage"], { label: string; tone: Tone }> = 
   failed: { label: "Failed", tone: "bad" },
 };
 
-function Email({ email }: { email: EmailView }) {
+function Email({
+  email,
+  review,
+  mailbox,
+}: {
+  email: EmailView;
+  review?: ReviewProps;
+  mailbox?: string;
+}) {
   const stage = EMAIL_STAGES[email.stage];
   const working = ["searching", "drafting", "reviewing"].includes(email.stage);
+  const approval = email.approval;
+  // Once the rep's edited version is sent, show that rather than the draft.
+  const subject = approval?.subject ?? email.subject;
+  const body = approval?.body ?? email.body;
   return (
     <section className="flex flex-col gap-3 rounded-md border border-foreground/10 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -118,8 +134,9 @@ function Email({ email }: { email: EmailView }) {
           {working && email.drafts > 0 && ` (draft ${email.drafts})`}
         </Badge>
       </div>
-      {email.subject && <p className="text-sm font-semibold">{email.subject}</p>}
-      {email.body && <EmailBody body={email.body} />}
+      {approval && <RecipientLine approval={approval} />}
+      {subject && <p className="text-sm font-semibold">{subject}</p>}
+      {body && <EmailBody body={body} />}
       {email.caseStudy && (
         <p className="text-xs text-foreground/60">
           Cites <span className="font-medium text-foreground/80">{email.caseStudy.customer}</span>:{" "}
@@ -157,11 +174,30 @@ function Email({ email }: { email: EmailView }) {
         </ol>
       )}
       {email.error && <p className="text-xs text-rose-700 dark:text-rose-300">{email.error}</p>}
+      {approval && (
+        <div className="flex flex-col gap-2 border-t border-foreground/10 pt-3">
+          <ApprovalStatus approval={approval} mailbox={mailbox} />
+          {review && approval.status === "pending" && approval.to && (
+            <ReviewControls email={email} review={review} />
+          )}
+        </div>
+      )}
     </section>
   );
 }
 
-export function LeadCard({ lead, qualifyAt }: { lead: LeadView; qualifyAt: number }) {
+export function LeadCard({
+  lead,
+  qualifyAt,
+  review,
+  mailbox,
+}: {
+  lead: LeadView;
+  qualifyAt: number;
+  /** While the run waits for the rep: their answer for this email, and how to change it. */
+  review?: ReviewProps;
+  mailbox?: string;
+}) {
   const stage = STAGES[lead.stage];
   const scored = lead.score !== undefined;
   return (
@@ -302,7 +338,7 @@ export function LeadCard({ lead, qualifyAt }: { lead: LeadView; qualifyAt: numbe
         </div>
       )}
 
-      {lead.email && <Email email={lead.email} />}
+      {lead.email && <Email email={lead.email} review={review} mailbox={mailbox} />}
     </article>
   );
 }

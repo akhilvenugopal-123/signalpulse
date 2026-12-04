@@ -12,7 +12,9 @@ export function researchSystemPrompt(
   const questions = seller.qualification
     .map(
       (c) =>
-        `- ${c.id}: ${c.question} Answers: ${answersFor(c).join(", ")}.` +
+        `- ${c.id}: ${c.question} Answers: ${answersFor(c)
+          .map((a) => (c.meanings?.[a] ? `${a} (${c.meanings[a]})` : a))
+          .join(", ")}.` +
         (c.evidenceFrom === "trust"
           ? " Only the company's own security or trust page counts."
           : ""),

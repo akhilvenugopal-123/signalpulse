@@ -20,6 +20,12 @@ export interface QualificationCriterion {
    * can't answer the question: "SOC 2: not yet" is no evidence about ISO 27001.
    */
   mentions: readonly string[];
+  /**
+   * What each answer means, for the researcher. Without it the line between answers is the
+   * model's guess: "SOC 2: not yet. We are building our security programme." was once read as
+   * an audit in progress, which ruled out a good lead.
+   */
+  meanings?: Readonly<Record<string, string>>;
 }
 
 /** How the seller's outreach emails must read. The critic's rule checks enforce it in code. */
@@ -81,6 +87,12 @@ export const ACME_TRUST: SellerProfile = {
       disqualifyIf: ["in_progress", "certified"],
       evidenceFrom: "trust",
       mentions: ["soc 2", "soc2"],
+      meanings: {
+        none: 'no report and no audit under way ("not yet", or still building a security programme)',
+        planned: "an audit is planned or booked for a later date",
+        in_progress: "the audit has started: an auditor is engaged or the audit period is running",
+        certified: "a SOC 2 report has been issued",
+      },
     },
     {
       id: "iso27001",
@@ -89,6 +101,11 @@ export const ACME_TRUST: SellerProfile = {
       disqualifyIf: [],
       evidenceFrom: "trust",
       mentions: ["iso 27001", "iso27001", "iso/iec 27001"],
+      meanings: {
+        no: "not certified, and no certification audit has started",
+        in_progress: "a certification audit has started",
+        certified: "certified",
+      },
     },
   ],
   outreach: {

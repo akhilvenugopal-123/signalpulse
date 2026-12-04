@@ -281,6 +281,9 @@ importers:
       '@langchain/langgraph':
         specifier: 1.7.5
         version: 1.7.5(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.7)
+      '@langchain/langgraph-checkpoint-postgres':
+        specifier: 1.1.4
+        version: 1.1.4(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1)))
       '@langfuse/client':
         specifier: 6.1.1
         version: 6.1.1(@opentelemetry/api@1.9.1)
@@ -1220,6 +1223,13 @@ packages:
   '@langchain/core@1.5.0':
     resolution: {integrity: sha512-MhkmHmiBr5iNNJNt2OV6JE91953fIVwI4/krM8De4sKjBZTs/aXxAk3iRJ9i7fuUzd4qFHTcUf6e7Fmtp4B9ug==}
     engines: {node: '>=20'}
+
+  '@langchain/langgraph-checkpoint-postgres@1.1.4':
+    resolution: {integrity: sha512-ZP/4osFS/3x+54FrPO+W7wwEkT7cxFknr+QClnXsYuYxt81/5KiaDi4g3CEI+9bQXKbERlvQfXmp5dx470HiYw==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      '@langchain/core': ^1.1.44
+      '@langchain/langgraph-checkpoint': ^1.2.0
 
   '@langchain/langgraph-checkpoint@1.2.3':
     resolution: {integrity: sha512-7pjMUAA23SgENm4kyrPACmvjh+hVb/dT9nutYlCWEErhZTPbBZe0KWcuAA62ZU+Xqopu7r/wDNxGjRXCrpYFVA==}
@@ -3340,6 +3350,10 @@ packages:
     resolution: {integrity: sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA==}
     engines: {node: '>=4'}
 
+  postgres-array@3.0.4:
+    resolution: {integrity: sha512-nAUSGfSDGOaOAEGwqsRY27GPOea7CNipJPOA7lPbdEpx5Kg3qzdP0AaWC5MlhTWV9s4hFX39nomVZ+C4tnGOJQ==}
+    engines: {node: '>=12'}
+
   postgres-bytea@1.0.1:
     resolution: {integrity: sha512-5+5HqXnsZPE65IJZSMkZtURARZelel2oXUEO8rH83VS/hxH5vv1uHquPg5wZs8yMAfdv971IU+kcPUczi7NVBQ==}
     engines: {node: '>=0.10.0'}
@@ -4390,6 +4404,15 @@ snapshots:
       - '@opentelemetry/sdk-trace-base'
       - openai
       - ws
+
+  '@langchain/langgraph-checkpoint-postgres@1.1.4(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1)))':
+    dependencies:
+      '@langchain/core': 1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1)
+      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1))
+      pg: 8.23.1
+      postgres-array: 3.0.4
+    transitivePeerDependencies:
+      - pg-native
 
   '@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.0(@opentelemetry/api@1.9.1)(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))(ws@8.23.1))':
     dependencies:
@@ -6480,6 +6503,8 @@ snapshots:
       source-map-js: 1.2.4
 
   postgres-array@2.0.0: {}
+
+  postgres-array@3.0.4: {}
 
   postgres-bytea@1.0.1: {}
 

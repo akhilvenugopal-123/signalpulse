@@ -2,10 +2,10 @@
  * The browser side of a campaign run (import "@signalpulse/agents/agui/client"): reads the SSE
  * stream and folds AG-UI events into what the page renders. No server imports.
  */
-import { EventType, type Event as AguiEvent } from "@ag-ui/core";
+import { EventType, type Event as AguiEvent, type Interrupt, type ResumeEntry } from "@ag-ui/core";
 
 import { applyPatch } from "./patch";
-import { describeToolCall, type CampaignView } from "./view";
+import { describeToolCall, type ApprovalAnswer, type CampaignView } from "./view";
 
 export * from "./view";
 export { applyPatch, pointer } from "./patch";
@@ -27,7 +27,8 @@ export interface FeedItem {
 }
 
 export interface RunState {
-  status: "idle" | "running" | "done" | "failed" | "cancelled";
+  /** "awaiting_approval": the run paused with interrupts for the rep to answer. */
+  status: "idle" | "running" | "awaiting_approval" | "done" | "failed" | "cancelled";
   threadId?: string;
   runId?: string;
   view?: CampaignView;
@@ -36,6 +37,19 @@ export interface RunState {
   error?: string;
   /** Events received, for the status line. */
   events: number;
+  /** What a paused run is waiting for. */
+  interrupts?: Interrupt[];
+  /** When the current run started (its RUN_STARTED timestamp), for the elapsed-time display. */
+  startedAt?: number;
+}
+
+/** The rep's answers as AG-UI resume entries, one per interrupt. */
+export function resumeEntries(answers: Record<string, ApprovalAnswer>): ResumeEntry[] {
+  return Object.entries(answers).map(([interruptId, payload]) => ({
+    interruptId,
+    status: "resolved",
+    payload,
+  }));
 }
 
 export const IDLE_RUN: RunState = { status: "idle", feed: [], events: 0 };
@@ -44,6 +58,8 @@ const STEP_LABELS: Record<string, string> = {
   icp_parser: "Parse the request into an ICP",
   prospector: "Find matching companies",
   scorer: "Score the researched leads",
+  sender: "Send the approved emails",
+  learner: "Learn from your review",
 };
 
 function update(feed: FeedItem[], id: string, change: (item: FeedItem) => FeedItem): FeedItem[] {
@@ -68,12 +84,14 @@ export function reduceRun(state: RunState, event: AguiEvent): RunState {
 
   switch (event.type) {
     case EventType.RUN_STARTED:
+      // A new run on the same thread (resuming after a review) continues the same feed.
       return {
         status: "running",
         threadId: event.threadId,
         runId: event.runId,
-        feed: [],
-        events: 1,
+        feed: event.threadId === state.threadId ? state.feed : [],
+        events: event.threadId === state.threadId ? state.events + 1 : 1,
+        startedAt: at,
       };
     case EventType.STATE_SNAPSHOT:
       return { ...next, view: event.snapshot as CampaignView };
@@ -166,8 +184,17 @@ export function reduceRun(state: RunState, event: AguiEvent): RunState {
       };
     }
 
-    case EventType.RUN_FINISHED:
-      return { ...next, status: event.outcome?.type === "cancelled" ? "cancelled" : "done" };
+    case EventType.RUN_FINISHED: {
+      const outcome = event.outcome;
+      if (outcome?.type === "interrupt") {
+        return { ...next, status: "awaiting_approval", interrupts: outcome.interrupts };
+      }
+      return {
+        ...next,
+        status: outcome?.type === "cancelled" ? "cancelled" : "done",
+        interrupts: undefined,
+      };
+    }
     case EventType.RUN_ERROR:
       return { ...next, status: "failed", error: event.message };
     default:

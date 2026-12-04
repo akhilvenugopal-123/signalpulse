@@ -73,6 +73,30 @@ export interface ReviewView {
 
 export type EmailStage = "searching" | "drafting" | "reviewing" | "ready" | "flagged" | "failed";
 
+export interface ContactView {
+  name: string;
+  email: string;
+  title?: string;
+}
+
+/** The rep's review of one email, and what happened after it. */
+export interface ApprovalView {
+  status: "pending" | "sending" | "sent" | "rejected" | "skipped" | "failed";
+  /** Who it goes to; null when there's no contact, so it can't be sent. */
+  to: ContactView | null;
+  /** The AG-UI interrupt that asks about it, while pending. */
+  interruptId?: string;
+  /** The rep changed it before approving. */
+  edited?: boolean;
+  /** What was sent, when the rep edited it. */
+  subject?: string;
+  body?: string;
+  reason?: string;
+  error?: string;
+  messageId?: string;
+  sentAt?: string;
+}
+
 export interface EmailView {
   stage: EmailStage;
   /** Drafts written so far. */
@@ -87,6 +111,8 @@ export interface EmailView {
   /** The facts the email cites. */
   cites?: string[];
   error?: string;
+  /** Present once the run asks the rep to review it. */
+  approval?: ApprovalView;
 }
 
 export interface LeadView {
@@ -120,6 +146,9 @@ export interface RunSummary {
   qualified: number;
   emailsReady: number;
   emailsFlagged: number;
+  /** After the review. */
+  emailsSent?: number;
+  emailsRejected?: number;
   inputTokens: number;
   outputTokens: number;
   seconds: number;
@@ -133,7 +162,12 @@ export interface CampaignView {
   seller: string;
   /** The score a lead needs to qualify. */
   qualifyAt: number;
-  status: "running" | "done" | "failed";
+  /** "awaiting_approval": paused until the rep reviews the emails. */
+  status: "running" | "awaiting_approval" | "done" | "failed";
+  /** Long-term memory: the rep's preferences this run used, and what the review taught. */
+  memory?: { using: MemoryItem[]; learned?: MemoryItem[]; error?: string };
+  /** The test inbox's web UI, where sent emails can be opened. */
+  mailbox?: string;
   /** The parsed ICP as short labels. */
   icp?: string[];
   /** The search_companies filters the prospector used. */
@@ -145,9 +179,49 @@ export interface CampaignView {
   error?: string;
 }
 
+export interface MemoryItem {
+  id: string;
+  content: string;
+}
+
 export function initialView(request: string, seller: string, qualifyAt: number): CampaignView {
   return { request, seller, qualifyAt, status: "running", leads: {}, order: [] };
 }
+
+/** The rep's answer to one approval interrupt (the resume entry's payload). */
+export type ApprovalAnswer =
+  { action: "approve"; subject?: string; body?: string } | { action: "reject"; reason?: string };
+
+/** The AG-UI interrupt that asks the rep about one lead's email. */
+export function approvalInterruptId(domain: string): string {
+  return `approve:${domain}`;
+}
+
+export function domainOfInterrupt(interruptId: string): string | undefined {
+  return interruptId.startsWith("approve:") ? interruptId.slice("approve:".length) : undefined;
+}
+
+/** What answering an approval interrupt looks like (its AG-UI responseSchema). */
+export const APPROVAL_RESPONSE_SCHEMA = {
+  type: "object",
+  oneOf: [
+    {
+      properties: {
+        action: { const: "approve" },
+        subject: { type: "string", maxLength: 200, description: "The rep's edited subject" },
+        body: { type: "string", maxLength: 4000, description: "The rep's edited body" },
+      },
+      required: ["action"],
+    },
+    {
+      properties: {
+        action: { const: "reject" },
+        reason: { type: "string", maxLength: 500, description: "Why, so it can be learned" },
+      },
+      required: ["action"],
+    },
+  ],
+} as const;
 
 /** The subagent run id for one research attempt or one copywriter. */
 export function subagentRunId(
@@ -174,6 +248,8 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
       return "Searching companies";
     case "search_case_studies":
       return "Searching the seller's case studies";
+    case "send_email":
+      return `Sending to ${text("to") || "the contact"}`;
     default:
       return name.replaceAll("_", " ");
   }

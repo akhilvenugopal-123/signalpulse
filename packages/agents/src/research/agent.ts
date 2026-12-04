@@ -404,17 +404,21 @@ export function createResearchGraph(options: ResearchOptions) {
   const afterTools = (state: State) =>
     state.report || state.modelTurns >= maxTurns ? "verify" : "model";
 
-  return new StateGraph(ResearchState)
-    .addNode("model", model)
-    .addNode("tools", tools)
-    .addNode("nudge", nudge)
-    .addNode("verify", verify)
-    .addEdge(START, "model")
-    .addConditionalEdges("model", afterModel, ["tools", "nudge", "verify"])
-    .addEdge("nudge", "model")
-    .addConditionalEdges("tools", afterTools, ["model", "verify"])
-    .addEdge("verify", END)
-    .compile({ name: "research-agent" });
+  return (
+    new StateGraph(ResearchState)
+      .addNode("model", model)
+      .addNode("tools", tools)
+      .addNode("nudge", nudge)
+      .addNode("verify", verify)
+      .addEdge(START, "model")
+      .addConditionalEdges("model", afterModel, ["tools", "nudge", "verify"])
+      .addEdge("nudge", "model")
+      .addConditionalEdges("tools", afterTools, ["model", "verify"])
+      .addEdge("verify", END)
+      // Inside a campaign, the campaign's checkpoints cover this run: saving every model turn as
+      // well would write hundreds of rows per company for nothing.
+      .compile({ name: "research-agent", checkpointer: false })
+  );
 }
 
 const NO_TRACE = /^0+$/;

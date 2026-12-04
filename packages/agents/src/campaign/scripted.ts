@@ -45,13 +45,19 @@ export const ALL_FIVES = {
   feedback: [],
 };
 
-/** A scripted researcher: reads the trust page, then reports what it says. */
-export function scriptedModel(failFirst: string) {
+/**
+ * A scripted researcher: reads the trust page, then reports what it says. `lessons` is what the
+ * preference learner proposes after a review.
+ */
+export function scriptedModel(failFirst: string, lessons: string[] = []) {
   const turns = new Map<string, number>();
   return (request: CompletionRequest): string | FakeTurn => {
     if (request.system?.startsWith("You write cold emails")) return scriptedEmail(request);
     if (request.system?.startsWith("You review cold sales emails")) {
       return JSON.stringify(ALL_FIVES);
+    }
+    if (request.system?.startsWith("You keep a short list")) {
+      return JSON.stringify({ preferences: lessons });
     }
     if (request.jsonSchema) return JSON.stringify(EXPECTED_DEMO_ICP);
     const domain = /Research one company, ([a-z]+)\.example/.exec(request.system ?? "")![1]!;

@@ -67,13 +67,16 @@ export { initTracing, langfuseConfigured, type Tracing } from "./tracing";
 
 export {
   createCampaignGraph,
+  loadCampaign,
   MAX_RESEARCH_ATTEMPTS,
+  resumeCampaign,
   runCampaign,
   type CampaignObserver,
   type CampaignOptions,
   type CampaignProgress,
   type CampaignResult,
   type CampaignStep,
+  type LearnedPreference,
   type OutreachOutcome,
   type ResearchOutcome,
 } from "./campaign/pipeline";
@@ -86,7 +89,46 @@ export {
 } from "./campaign/prospect";
 export { crmExclusionReason, sandboxCrm, type Crm, type CrmRecord } from "./campaign/crm";
 export { QUALIFY_AT, scoreLead, type LeadAssessment, type ScoreItem } from "./campaign/score";
-export { saveCampaign, type SavedCampaign } from "./campaign/persist";
+export {
+  pendingReviews,
+  recordReview,
+  saveCampaign,
+  type PendingReview,
+  type RecordedReview,
+  type SavedCampaign,
+} from "./campaign/persist";
+export {
+  acceptedDecisions,
+  approvalRequest,
+  reviewFeedback,
+  sendApproved,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type ApprovalResponse,
+  type DeliveryOutcome,
+  type DraftForApproval,
+  type ReviewOptions,
+} from "./campaign/review";
+export {
+  createMailpitMailer,
+  fillMergeFields,
+  firstName,
+  sandboxOnly,
+  type Mailer,
+  type OutgoingEmail,
+  type Recipient,
+} from "./outreach/mailer";
+export {
+  acceptablePreferences,
+  createInMemoryPreferenceStore,
+  learnPreferences,
+  PREFERENCES_IN_PROMPT,
+  type Preference,
+  type PreferenceStore,
+  type ReviewFeedback,
+} from "./memory/preferences";
+export { createPgPreferenceStore } from "./memory/pg-store";
+export { CHECKPOINT_SCHEMA, createPostgresCheckpointer } from "./campaign/checkpointer";
 export {
   gradeCampaign,
   TARGETS,
@@ -160,7 +202,12 @@ export {
   type WritingProgress,
 } from "./outreach/writer";
 
-export { CampaignEvents, streamCampaign, type CampaignStreamOptions } from "./agui/campaign-stream";
+export {
+  CampaignEvents,
+  decisionsFromResume,
+  streamCampaign,
+  type CampaignStreamOptions,
+} from "./agui/campaign-stream";
 export { encodeSse, readSse, SSE_HEARTBEAT, sseStream } from "./agui/sse";
 export { applyPatch, pointer } from "./agui/patch";
 export type { CampaignView, LeadView } from "./agui/view";

@@ -11,13 +11,25 @@
  *   TEXT_MESSAGE_START/CONTENT/END     the supervisor narrating what it decided
  *   RUN_FINISHED / RUN_ERROR           how it ended, with token usage
  *
+ * Human review: a run that pauses for the rep ends with RUN_FINISHED and an "interrupt" outcome,
+ * one interrupt per email. The client answers in a new run on the same thread, with a resume
+ * entry per interrupt; that run rebuilds the board from the checkpoint, then streams the
+ * sending (send_email tool calls) and what memory learned.
+ *
  * Any AG-UI client can render it; apps/web renders it as live lead cards.
  */
-import { EventType, type Event as AguiEvent, type JsonPatchOperation } from "@ag-ui/core";
+import {
+  EventType,
+  type Event as AguiEvent,
+  type JsonPatchOperation,
+  type ResumeEntry,
+} from "@ag-ui/core";
 import { isLLMError } from "@signalpulse/llm";
 
 import {
+  loadCampaign,
   MAX_RESEARCH_ATTEMPTS,
+  resumeCampaign,
   runCampaign,
   type CampaignObserver,
   type CampaignOptions,
@@ -26,6 +38,7 @@ import {
   type CampaignStep,
 } from "../campaign/pipeline";
 import type { Candidate } from "../campaign/prospect";
+import type { ApprovalRequest, ApprovalResponse } from "../campaign/review";
 import { QUALIFY_AT } from "../campaign/score";
 import { describeIcp } from "../icp/describe";
 import type { OutreachResult, ReviewRound, WritingProgress } from "../outreach/writer";
@@ -34,22 +47,36 @@ import type { ResearchResult } from "../research/agent";
 import type { SellerProfile } from "../seller";
 import { applyPatch, pointer } from "./patch";
 import {
+  APPROVAL_RESPONSE_SCHEMA,
+  approvalInterruptId,
   describeToolCall,
+  domainOfInterrupt,
   initialView,
   subagentRunId,
+  type ApprovalView,
   type CampaignView,
   type CaseStudyView,
   type EmailView,
   type LeadView,
+  type MemoryItem,
   type ReviewView,
 } from "./view";
 
 export interface CampaignStreamOptions {
+  /** The conversation, which is also the LangGraph thread the run is checkpointed under. */
   threadId: string;
   runId: string;
-  /** The rep's request. */
-  request: string;
-  campaign: Omit<CampaignOptions, "signal">;
+  /** The rep's request (a resumed run takes it from the checkpoint). */
+  request?: string;
+  campaign: Omit<CampaignOptions, "signal" | "threadId">;
+  /** Continue a run paused for review on this thread, with the rep's decisions. */
+  resume?: ApprovalResponse;
+  /** Show a run paused for review again, without running anything (the approval queue). */
+  reopen?: boolean;
+  /** The preferences the copywriter was given, to show on the board. */
+  memory?: MemoryItem[];
+  /** The test inbox's web UI, for "open the sent email" links. */
+  mailbox?: string;
   /** Stops the run, e.g. when the browser disconnects. */
   signal?: AbortSignal;
   /** Saves the finished run and returns its id. */
@@ -145,6 +172,19 @@ function emailView(result: OutreachResult): EmailView {
   };
 }
 
+/** One AG-UI interrupt per email: what the paused run asks the rep. */
+function approvalInterrupts(request: ApprovalRequest) {
+  return request.drafts.map((draft) => ({
+    id: approvalInterruptId(draft.domain),
+    reason: "email_approval",
+    message: draft.to
+      ? `Send this email to ${draft.to.name}${draft.to.title ? `, ${draft.to.title}` : ""} at ${draft.companyName}?`
+      : `${draft.companyName} has no contact, so this email can't be sent.`,
+    responseSchema: APPROVAL_RESPONSE_SCHEMA,
+    metadata: { domain: draft.domain, status: draft.status },
+  }));
+}
+
 function duration(ms: number): string {
   const seconds = Math.round(ms / 1000);
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
@@ -163,9 +203,59 @@ export class CampaignEvents implements CampaignObserver {
 
   constructor(
     private readonly options: CampaignStreamOptions,
-    private readonly send: (event: AguiEvent) => void,
+    private send: (event: AguiEvent) => void,
   ) {
-    this.view = initialView(options.request, options.campaign.seller.name, QUALIFY_AT);
+    this.view = this.emptyView(options.request ?? "");
+  }
+
+  private emptyView(request: string): CampaignView {
+    return {
+      ...initialView(request, this.options.campaign.seller.name, QUALIFY_AT),
+      ...(this.options.memory && { memory: { using: this.options.memory } }),
+      ...(this.options.mailbox && { mailbox: this.options.mailbox }),
+    };
+  }
+
+  /**
+   * Rebuilds the board of a saved run, sending nothing: a resumed run starts from it. It replays
+   * the run's steps through the same mapping as a live run.
+   */
+  restore(saved: CampaignResult): void {
+    const send = this.send;
+    this.send = () => {};
+    try {
+      this.view = this.emptyView(saved.request);
+      this.onStep({ node: "icp_parser", icp: saved.icp });
+      this.onStep({ node: "prospector", prospect: saved.prospect });
+      for (const [domain, outcome] of Object.entries(saved.research)) {
+        this.onStep({ node: "researcher", domain, attempt: 1, outcome });
+      }
+      this.onStep({ node: "scorer", leads: saved.leads });
+      for (const [domain, outcome] of Object.entries(saved.outreach)) {
+        this.onStep({ node: "copywriter", domain, outcome });
+      }
+      if (saved.approval) this.markPending(saved.approval);
+    } finally {
+      this.send = send;
+    }
+  }
+
+  /** Each email waits for the rep, with the interrupt that asks about it. */
+  private markPending(request: ApprovalRequest): void {
+    this.patch(
+      request.drafts.flatMap((draft) =>
+        this.approvalOps(draft.domain, {
+          status: "pending",
+          to: draft.to,
+          interruptId: approvalInterruptId(draft.domain),
+        }),
+      ),
+    );
+  }
+
+  private approvalOps(domain: string, approval: ApprovalView): JsonPatchOperation[] {
+    const email = this.view.leads[domain]?.email;
+    return email ? this.fieldOps(["leads", domain, "email"], email, { approval }) : [];
   }
 
   private emit(event: AguiEvent): void {
@@ -272,6 +362,19 @@ export class CampaignEvents implements CampaignObserver {
         this.setLead(domain, { email: { stage: "searching", drafts: 0, reviews: [] } });
       } else {
         this.emit({ type: EventType.STEP_STARTED, stepName: progress.node });
+      }
+      return;
+    }
+
+    if (progress.node === "sender") {
+      const { activity } = progress;
+      if (activity.phase === "start") {
+        this.toolCall(activity.callId, activity.name, activity.args);
+      } else {
+        this.toolResult(
+          activity.callId,
+          activity.ok ? activity.summary : `Failed: ${activity.summary}`,
+        );
       }
       return;
     }
@@ -474,6 +577,100 @@ export class CampaignEvents implements CampaignObserver {
         }
         return;
       }
+
+      case "approval": {
+        const ops: JsonPatchOperation[] = [];
+        const count = { approved: 0, edited: 0, rejected: 0 };
+        for (const [domain, lead] of Object.entries(this.view.leads)) {
+          const email = lead.email;
+          const pending = email?.approval;
+          if (!email || !pending) continue;
+          const decision = step.decisions[domain];
+          let approval: ApprovalView;
+          if (decision?.action === "approve") {
+            const edited =
+              (decision.subject !== undefined && decision.subject !== email.subject) ||
+              (decision.body !== undefined && decision.body !== email.body);
+            count.approved++;
+            if (edited) count.edited++;
+            approval = { status: "sending", to: pending.to, edited };
+          } else if (decision?.action === "reject") {
+            count.rejected++;
+            approval = {
+              status: "rejected",
+              to: pending.to,
+              ...(decision.reason && { reason: decision.reason }),
+            };
+          } else {
+            approval = { status: "skipped", to: pending.to, reason: "No decision" };
+          }
+          ops.push(...this.approvalOps(domain, approval));
+        }
+        this.patch(ops);
+        const edits = count.edited > 0 ? ` (${count.edited} edited)` : "";
+        this.say(`Got your review: ${count.approved} to send${edits}, ${count.rejected} rejected.`);
+        return;
+      }
+
+      case "sender": {
+        const ops = Object.entries(step.delivery).flatMap(([domain, outcome]) => {
+          const to = this.view.leads[domain]?.email?.approval?.to ?? null;
+          if (outcome.status === "sent") {
+            return this.approvalOps(domain, {
+              status: "sent",
+              to: outcome.to,
+              edited: outcome.edited,
+              messageId: outcome.messageId,
+              sentAt: outcome.sentAt,
+              ...(outcome.edited && { subject: outcome.subject, body: outcome.body }),
+            });
+          }
+          if (outcome.status === "failed") {
+            return this.approvalOps(domain, {
+              status: "failed",
+              to,
+              edited: outcome.edited,
+              error: outcome.error,
+            });
+          }
+          return []; // Rejected and skipped emails were shown when the review came in.
+        });
+        this.patch(ops);
+        this.emit({ type: EventType.STEP_FINISHED, stepName: step.node });
+        const sent = Object.entries(step.delivery).flatMap(([domain, o]) =>
+          o.status === "sent" ? [`${this.name(domain)} (${o.to.name})`] : [],
+        );
+        const failed = Object.entries(step.delivery).flatMap(([domain, o]) =>
+          o.status === "failed" ? [`${this.name(domain)}: ${o.error}`] : [],
+        );
+        const parts = [
+          sent.length > 0
+            ? `Sent ${sent.length} ${sent.length === 1 ? "email" : "emails"} to the test inbox: ${sent.join(", ")}.`
+            : "Nothing was sent.",
+        ];
+        if (failed.length > 0) parts.push(`Couldn't send ${failed.join("; ")}.`);
+        this.say(parts.join(" "));
+        return;
+      }
+
+      case "learner": {
+        const memory = {
+          using: this.view.memory?.using ?? [],
+          learned: step.learned,
+          ...(step.error && { error: step.error }),
+        };
+        this.patch([{ op: "add", path: "/memory", value: memory }]);
+        this.emit({ type: EventType.STEP_FINISHED, stepName: step.node });
+        const lessons = step.learned.map((l) => `"${l.content}"`).join(" ");
+        this.say(
+          step.learned.length > 0
+            ? `Learned from your review: ${lessons} Future emails will follow ${step.learned.length === 1 ? "it" : "them"}.`
+            : step.error
+              ? `Couldn't learn from this review: ${step.error}`
+              : "Nothing new to learn from this review.",
+        );
+        return;
+      }
     }
   }
 
@@ -493,41 +690,64 @@ export class CampaignEvents implements CampaignObserver {
       o.status === "done" ? [o.result] : [],
     );
     const qualified = result.leads.filter((l) => l.status === "qualified");
+    const delivered = Object.values(result.delivery ?? {});
     const summary = {
       qualified: qualified.length,
       emailsReady: emails.filter((e) => e.status === "ready").length,
       emailsFlagged: emails.filter((e) => e.status === "flagged").length,
+      ...(result.delivery && {
+        emailsSent: delivered.filter((d) => d.status === "sent").length,
+        emailsRejected: delivered.filter((d) => d.status === "rejected").length,
+      }),
       inputTokens: result.usage.inputTokens,
       outputTokens: result.usage.outputTokens,
       seconds: Math.round(result.latencyMs / 1000),
       ...(campaignId && { campaignId }),
       ...(traceUrl && { traceUrl }),
     };
+    const paused = result.status === "awaiting_approval" ? result.approval : undefined;
+    if (paused) this.markPending(paused);
     this.patch([
       { op: "add", path: "/summary", value: summary },
-      { op: "add", path: "/status", value: "done" },
+      { op: "add", path: "/status", value: paused ? "awaiting_approval" : "done" },
     ]);
 
     const leads = `${summary.qualified} qualified ${summary.qualified === 1 ? "lead" : "leads"}`;
-    const ready = result.writeEmails
-      ? `, ${summary.emailsReady} ${summary.emailsReady === 1 ? "email" : "emails"} waiting for your approval` +
-        (summary.emailsFlagged > 0 ? `, ${summary.emailsFlagged} flagged for you to fix` : "")
-      : "";
-    this.say(`Done in ${duration(result.latencyMs)}: ${leads}${ready}.`);
+    if (paused) {
+      const n = paused.drafts.length;
+      this.say(
+        `Done in ${duration(result.latencyMs)}: ${leads}. ${n} ${n === 1 ? "email is" : "emails are"} ready for your review: approve, edit or reject each one. Nothing is sent until you do.`,
+      );
+    } else if (result.resumed) {
+      this.say(
+        `Review done: ${summary.emailsSent ?? 0} sent, ${summary.emailsRejected ?? 0} rejected.`,
+      );
+    } else {
+      const ready = result.writeEmails
+        ? `, ${summary.emailsReady} ${summary.emailsReady === 1 ? "email" : "emails"} waiting for your approval` +
+          (summary.emailsFlagged > 0 ? `, ${summary.emailsFlagged} flagged for you to fix` : "")
+        : "";
+      this.say(`Done in ${duration(result.latencyMs)}: ${leads}${ready}.`);
+    }
 
     const { threadId, runId } = this.options;
     this.emit({
       type: EventType.RUN_FINISHED,
       threadId,
       runId,
-      outcome: { type: "success" },
+      outcome: paused
+        ? {
+            type: "interrupt",
+            interrupts: approvalInterrupts(paused),
+          }
+        : { type: "success" },
       result: {
         ...(campaignId && { campaignId }),
         leads: result.leads.map((l) => ({ domain: l.domain, status: l.status, score: l.score })),
         emails: Object.fromEntries(
           Object.entries(result.outreach).map(([domain, o]) => [
             domain,
-            o.status === "done" ? o.result.status : "failed",
+            result.delivery?.[domain]?.status ?? (o.status === "done" ? o.result.status : "failed"),
           ]),
         ),
       },
@@ -539,6 +759,26 @@ export class CampaignEvents implements CampaignObserver {
           totalTokens: result.usage.inputTokens + result.usage.outputTokens,
         },
       ],
+    });
+  }
+
+  /**
+   * Shows a saved run that's waiting for review again (the rep reloaded the page, or came back
+   * the next day) and asks the same questions. Nothing runs and nothing is saved twice.
+   */
+  reopen(saved: CampaignResult): void {
+    const request = saved.approval!;
+    const n = request.drafts.length;
+    this.patch([{ op: "add", path: "/status", value: "awaiting_approval" }]);
+    this.say(
+      `This campaign is waiting for your review: ${n} ${n === 1 ? "email" : "emails"} to approve, edit or reject.`,
+    );
+    const { threadId, runId } = this.options;
+    this.emit({
+      type: EventType.RUN_FINISHED,
+      threadId,
+      runId,
+      outcome: { type: "interrupt", interrupts: approvalInterrupts(request) },
     });
   }
 
@@ -564,6 +804,12 @@ export class CampaignEvents implements CampaignObserver {
 }
 
 // --- the stream ----------------------------------------------------------------------------
+
+/** Everything already queued, then the end. */
+async function* channelOf<T>(channel: Channel<T>): AsyncGenerator<T> {
+  channel.close();
+  yield* channel;
+}
 
 /** A push-to-pull queue: the run pushes events as callbacks fire, the stream pulls them. */
 class Channel<T> {
@@ -606,9 +852,22 @@ class Channel<T> {
 }
 
 /**
- * Runs a campaign and yields its AG-UI events as they happen. Stopping early (the consumer
- * returns, or `signal` aborts) stops the run, so a closed browser tab doesn't keep spending
- * model quota.
+ * The rep's answers to a paused run's interrupts, as decisions by domain. A cancelled entry is
+ * no decision (that email isn't sent); payloads are checked again when the run resumes.
+ */
+export function decisionsFromResume(entries: readonly ResumeEntry[]): ApprovalResponse {
+  const decisions: ApprovalResponse = {};
+  for (const entry of entries) {
+    const domain = domainOfInterrupt(entry.interruptId);
+    if (domain && entry.status === "resolved" && entry.payload) decisions[domain] = entry.payload;
+  }
+  return decisions;
+}
+
+/**
+ * Runs a campaign, or resumes one paused for review, and yields its AG-UI events as they
+ * happen. Stopping early (the consumer returns, or `signal` aborts) stops the run, so a closed
+ * browser tab doesn't keep spending model quota.
  */
 export async function* streamCampaign(options: CampaignStreamOptions): AsyncGenerator<AguiEvent> {
   const channel = new Channel<AguiEvent>();
@@ -616,15 +875,43 @@ export async function* streamCampaign(options: CampaignStreamOptions): AsyncGene
   const stop = new AbortController();
   const onAbort = () => stop.abort(options.signal?.reason);
   options.signal?.addEventListener("abort", onAbort, { once: true });
+  const campaign = { ...options.campaign, threadId: options.threadId, signal: stop.signal };
+
+  if (options.resume || options.reopen) {
+    // A resumed (or reopened) run starts from the board as it was saved.
+    let saved: CampaignResult | undefined;
+    try {
+      saved = await loadCampaign(options.threadId, campaign);
+    } catch (error) {
+      events.start();
+      events.fail(error);
+      options.signal?.removeEventListener("abort", onAbort);
+      yield* channelOf(channel);
+      return;
+    }
+    if (saved?.status !== "awaiting_approval") {
+      events.start();
+      events.fail(new Error("This campaign isn't waiting for a review."));
+      options.signal?.removeEventListener("abort", onAbort);
+      yield* channelOf(channel);
+      return;
+    }
+    events.restore(saved);
+    if (options.reopen) {
+      events.start();
+      events.reopen(saved);
+      options.signal?.removeEventListener("abort", onAbort);
+      yield* channelOf(channel);
+      return;
+    }
+  }
 
   events.start();
   void (async () => {
     try {
-      const result = await runCampaign(
-        options.request,
-        { ...options.campaign, signal: stop.signal },
-        events,
-      );
+      const result = options.resume
+        ? await resumeCampaign(options.threadId, options.resume, campaign, events)
+        : await runCampaign(options.request ?? "", campaign, events);
       await events.finish(result);
     } catch (error) {
       events.fail(error, stop.signal.aborted);
