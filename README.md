@@ -4,17 +4,19 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 3 of 8 (RAG over case studies, and a copywriter with a critic).
-> Foundations, the MCP server, the research agent and the multi-agent pipeline are done.
+> Status: demo sprint, day 4 of 8 (the live UI: an AG-UI event stream and lead cards).
+> Foundations, the MCP server, the research agent, the multi-agent pipeline and outreach with
+> RAG and a critic are done.
 
 ## Repo layout
 
 ```
 apps/
-  web/            Next.js app (UI and API routes, including the MCP endpoint)
+  web/            Next.js app: the live campaign page, its AG-UI endpoint, the MCP endpoint
+                  and the sandbox internet
 packages/
   agents/         Agents: ICP parsing, research, campaign supervisor, scoring, case study
-                  retrieval (RAG), copywriter + critic, evals, tracing
+                  retrieval (RAG), copywriter + critic, the AG-UI event stream, evals, tracing
   db/             Drizzle schema, migrations and client (Postgres + pgvector)
   llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
   mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
@@ -324,7 +326,7 @@ re-embeds only what changed.
   the same scale.
 - **Reranking.** An LLM reads the prospect and the top 5 stories together and scores how well
   each would persuade them (same kind of company first, then the same need, then concrete
-  results). It also says why, which the UI will show. If it fails, the fused order is used.
+  results). It also says why, which the lead card shows. If it fails, the fused order is used.
 - **Search small, read big.** Search runs on chunks; the copywriter gets the whole story.
 - The search query is built in code from the lead's verified signals only, and the research
   text is fenced as untrusted when the reranker reads it.
@@ -371,6 +373,65 @@ holds it to that.
 An email that still fails after the third draft is kept and **flagged**, so the human reviewer
 sees it with the critic's notes. Every draft is saved with the facts and case study it cites,
 the retrieval ranks, and each review round; the lead moves to "awaiting approval".
+
+## Live UI: AG-UI streaming
+
+`pnpm dev`, then open http://localhost:3000/campaign. The rep types a request and presses Run;
+a card appears for each company the prospector finds and fills in live: what its researcher is
+reading right now, the verified signals with their source pages, the qualification answers,
+the score, any prompt injection that was blocked, and finally the email with the story it cites
+and how it was reviewed. Next to the cards, an activity feed shows the supervisor's decisions and
+every tool call as it happens.
+
+The page and the agents talk over [AG-UI](https://docs.ag-ui.com), the open event protocol
+between agent backends and user interfaces. The page POSTs a `RunAgentInput` to
+`/api/agent/campaign` and reads back a stream of AG-UI events (Server-Sent Events):
+
+```
+  /campaign (browser)                              /api/agent/campaign (server)
+  POST RunAgentInput ────────────────────────────► streamCampaign()
+                                                     runCampaign(): LangGraph "updates" (finished
+                                                     steps) + "custom" (progress inside workers)
+                                                     CampaignEvents: maps both onto AG-UI
+  reduceRun(state, event) ◄─── SSE: AG-UI events ──┘
+  lead cards + activity feed
+```
+
+| In the pipeline                                  | AG-UI events                                                            |
+| ------------------------------------------------ | ----------------------------------------------------------------------- |
+| The run                                          | `RUN_STARTED`, then `RUN_FINISHED` (with token usage) or `RUN_ERROR`    |
+| Supervisor steps: ICP parser, prospector, scorer | `STEP_STARTED`, `STEP_FINISHED`                                         |
+| Each research attempt and each copywriter        | `SUBAGENT_STARTED`, `SUBAGENT_FINISHED` or `SUBAGENT_ERROR`             |
+| MCP tool calls and the case study search         | `TOOL_CALL_START`, `_ARGS`, `_END`, `_RESULT`, tagged with the subagent |
+| The lead cards                                   | `STATE_SNAPSHOT` once, then `STATE_DELTA` (JSON Patch)                  |
+| The supervisor explaining what it decided        | `TEXT_MESSAGE_START`, `_CONTENT`, `_END`                                |
+
+- **Progress from inside the graph.** Finished steps come from LangGraph's "updates" stream.
+  What happens while a worker runs (it started, it called a tool, a draft was reviewed) is sent
+  on LangGraph's "custom" stream. Tool calls are reported by a wrapper around the MCP tools, so
+  the research agent itself didn't change.
+- **Shared state as JSON Patch.** The server keeps the board as one JSON document, sends it once,
+  then sends only changes. It applies every patch to its own copy before sending, so the
+  browser ends up with exactly the server's state. A test streams a whole scripted run through
+  SSE into the browser's reducer and checks the result.
+- **Checked against the spec.** Every event in the tests is validated with the official
+  `@ag-ui/core` schemas, along with the ordering rules: every subagent and step that starts
+  finishes, each tool call's start, arguments and end come before its result, and nothing
+  follows the end of the run.
+- **Nothing untrusted reaches the browser.** A tool result in the stream is a one-line summary
+  (`Read "Pricing"`, `4 articles`), never page text, so planted injection text stays on the
+  server.
+- **Stopping is clean.** Closing the tab or pressing Stop aborts the LangGraph run, so it stops
+  spending model quota, and the run ends as `RUN_FINISHED` with a `cancelled` outcome. One run
+  at a time (the free tier's rate limits); a second request gets a 409.
+- Runs are saved to Postgres like CLI runs; the drafts wait as "awaiting approval". Day 5's
+  approval step will use the protocol's other ending, `RUN_FINISHED` with an `interrupt`
+  outcome.
+
+On the demo request with the injection drill on (Gemini Flash-Lite, 3 min 27 s): the cards show
+Supportbay (100) and Talentgrid (90) qualifying, Tallyverse ruled out by its verified SOC 2
+report, Stockpilot at 35 and Ledgerkite skipped by the CRM; Talentgrid's card shows the hidden
+prompt injection it blocked, and both emails arrive ready for approval.
 
 ## Evals
 

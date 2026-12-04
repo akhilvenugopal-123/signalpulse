@@ -9,7 +9,14 @@ export { companies, findCompanyByDomain, findCompanyBySlug } from "./companies";
 export { JOB_TEAMS, jobPostings, jobsForCompany, findJob } from "./jobs";
 export { newsArticles, findArticle } from "./news";
 export { crmAccounts, doNotContactDomains, complianceStatusFor, type CrmAccount } from "./crm";
-export { DEMO_ICP, DEMO_SELLER, answerKeys, findAnswerKey, matchesDemoIcp } from "./answer-keys";
+export {
+  DEMO_ICP,
+  DEMO_SELLER,
+  answerKeys,
+  findAnswerKey,
+  injectionDrillPages,
+  matchesDemoIcp,
+} from "./answer-keys";
 export {
   caseStudies,
   findCaseStudy,

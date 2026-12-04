@@ -1,11 +1,13 @@
 /**
  * SignalPulse's agents: the ICP parser, the research agent, case study retrieval (RAG), the
  * copywriter with its critic, and the campaign supervisor that runs them (prospecting, parallel
- * research, scoring, outreach), plus the evals that grade them.
+ * research, scoring, outreach), plus the evals that grade them and the AG-UI stream that shows a
+ * run live. The browser-safe half of the stream is "@signalpulse/agents/agui/client".
  */
 export { icpSchema, type Icp } from "./icp/schema";
 export { ICP_SYSTEM_PROMPT, MAX_REQUEST_LENGTH, parseIcp } from "./icp/parse-icp";
 export { fundedSince, monthsBefore } from "./icp/dates";
+export { describeIcp } from "./icp/describe";
 export { EXPECTED_DEMO_ICP, compareIcp, type FieldCheck } from "./icp/demo-expectation";
 
 export {
@@ -17,8 +19,11 @@ export {
 } from "./research/agent";
 export {
   connectResearchTools,
+  observeTools,
+  summarizeToolResult,
   type ConnectOptions,
   type ResearchTools,
+  type ToolActivity,
   type ToolOutcome,
 } from "./research/mcp-tools";
 export {
@@ -62,8 +67,11 @@ export { initTracing, langfuseConfigured, type Tracing } from "./tracing";
 
 export {
   createCampaignGraph,
+  MAX_RESEARCH_ATTEMPTS,
   runCampaign,
+  type CampaignObserver,
   type CampaignOptions,
+  type CampaignProgress,
   type CampaignResult,
   type CampaignStep,
   type OutreachOutcome,
@@ -149,4 +157,10 @@ export {
   type OutreachOptions,
   type OutreachResult,
   type ReviewRound,
+  type WritingProgress,
 } from "./outreach/writer";
+
+export { CampaignEvents, streamCampaign, type CampaignStreamOptions } from "./agui/campaign-stream";
+export { encodeSse, readSse, SSE_HEARTBEAT, sseStream } from "./agui/sse";
+export { applyPatch, pointer } from "./agui/patch";
+export type { CampaignView, LeadView } from "./agui/view";

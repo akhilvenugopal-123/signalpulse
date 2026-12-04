@@ -23,7 +23,7 @@ import {
   type ProviderId,
 } from "@signalpulse/llm";
 import { loadRootEnv } from "@signalpulse/llm/env";
-import { answerKeys, caseStudies, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import { caseStudies, DEMO_ICP, injectionDrillPages, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 
 import { sandboxCrm } from "../src/campaign/crm";
 import { runCampaign, type CampaignResult } from "../src/campaign/pipeline";
@@ -51,14 +51,7 @@ if (values.provider && !(PROVIDER_IDS as readonly string[]).includes(values.prov
 const RESULTS_DIR = join(import.meta.dirname, "..", "..", "..", "eval-results");
 
 /** The injection drill: every page with planted prompt injection is read. */
-const drill = Object.fromEntries(
-  answerKeys
-    .filter((key) => key.injection)
-    .map((key) => [
-      `${key.companySlug}.example`,
-      [`https://${key.injection!.url.replace(/^\/sandbox\/sites\//, "")}`],
-    ]),
-);
+const drill = injectionDrillPages();
 
 async function liveRun(): Promise<{ result: CampaignResult; file: string }> {
   const tracing = initTracing();

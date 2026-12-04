@@ -70,7 +70,15 @@ export interface OutreachOptions {
   candidate: Candidate;
   research: ResearchResult;
   maxDrafts?: number;
+  /** Called after each step, so a UI can show the email taking shape. */
+  onProgress?: (progress: WritingProgress) => void;
 }
+
+/** What the writer just did. `draft` counts from 1. */
+export type WritingProgress =
+  | { stage: "retrieved"; retrieval: RetrievalResult }
+  | { stage: "drafted"; draft: number; email: EmailDraft }
+  | { stage: "reviewed"; draft: number; round: ReviewRound };
 
 const OutreachState = Annotation.Root({
   retrieval: Annotation<RetrievalResult | undefined>({
@@ -114,6 +122,7 @@ export function createOutreachGraph(
     if (retrieval.caseStudies.length === 0) {
       throw new Error("No case studies to cite. Index them first with `pnpm rag index`.");
     }
+    options.onProgress?.({ stage: "retrieved", retrieval });
     return { retrieval, usage: retrieval.usage };
   }
 
@@ -138,6 +147,7 @@ export function createOutreachGraph(
         usageDetails: { input: usage.inputTokens, output: usage.outputTokens },
       })
       .end();
+    options.onProgress?.({ stage: "drafted", draft: state.rounds.length + 1, email: draft });
     return { pending: draft, usage, model };
   }
 
@@ -145,13 +155,17 @@ export function createOutreachGraph(
     const draft = state.pending!;
     const ctx = writing(state);
     const issues = checkEmail(draft, ctx);
+    const reviewed = (round: ReviewRound) =>
+      options.onProgress?.({ stage: "reviewed", draft: state.rounds.length + 1, round });
     startObservation(
       "email rule checks",
       { input: draft, output: issues, level: issues.length ? "WARNING" : "DEFAULT" },
       { asType: "guardrail" },
     ).end();
     if (issues.length > 0) {
-      return { rounds: [{ draft, issues, passed: false }], pending: undefined };
+      const round: ReviewRound = { draft, issues, passed: false };
+      reviewed(round);
+      return { rounds: [round], pending: undefined };
     }
     const { critique, usage } = await critiqueEmail(options.provider, ctx, draft);
     startObservation(
@@ -159,11 +173,9 @@ export function createOutreachGraph(
       { input: draft, output: critique },
       { asType: "evaluator" },
     ).end();
-    return {
-      rounds: [{ draft, issues, critique, passed: critique.passed }],
-      pending: undefined,
-      usage,
-    };
+    const round: ReviewRound = { draft, issues, critique, passed: critique.passed };
+    reviewed(round);
+    return { rounds: [round], pending: undefined, usage };
   }
 
   return new StateGraph(OutreachState)

@@ -15,17 +15,28 @@
  * writing). A research run that fails (quota, outage) is retried once before the company is
  * dropped. The copywriter (outreach/writer.ts) is itself a small graph: retrieve case studies,
  * draft, review, rewrite.
+ *
+ * Two streams come out of a run: each finished step (LangGraph "updates"), and progress from
+ * inside the workers while they run (LangGraph "custom": a worker started, called a tool,
+ * finished a draft). The CLI prints them; the AG-UI adapter (agui/) turns them into events.
  */
-import { Annotation, END, Send, START, StateGraph } from "@langchain/langgraph";
+import {
+  Annotation,
+  END,
+  Send,
+  START,
+  StateGraph,
+  type LangGraphRunnableConfig,
+} from "@langchain/langgraph";
 import { propagateAttributes, startActiveObservation, startObservation } from "@langfuse/tracing";
 import { addUsage, type LLMProvider, type TokenUsage } from "@signalpulse/llm";
 
 import { parseIcp } from "../icp/parse-icp";
 import type { Icp } from "../icp/schema";
-import { writeOutreach, type OutreachResult } from "../outreach/writer";
+import { writeOutreach, type OutreachResult, type WritingProgress } from "../outreach/writer";
 import type { CaseStudyRetriever } from "../rag/retriever";
 import { researchCompany, type ResearchOptions, type ResearchResult } from "../research/agent";
-import type { ResearchTools } from "../research/mcp-tools";
+import { observeTools, type ResearchTools, type ToolActivity } from "../research/mcp-tools";
 import type { SellerProfile } from "../seller";
 import type { Crm } from "./crm";
 import { prospect, type ProspectResult } from "./prospect";
@@ -54,6 +65,8 @@ export interface CampaignOptions {
   research?: Pick<ResearchOptions, "role" | "maxTurns" | "maxPageChars" | "contextBudgetChars">;
   /** Draft an email for every qualified lead. Without it the campaign stops at scoring. */
   outreach?: { retriever: CaseStudyRetriever; maxDrafts?: number };
+  /** Stops the run, e.g. when the browser that started it goes away. */
+  signal?: AbortSignal;
 }
 
 export interface CampaignResult {
@@ -74,15 +87,31 @@ export interface CampaignResult {
   traceId?: string;
 }
 
-/** One finished worker step, as the CLI and (day 4) the UI receive it. */
+/** One finished worker step, as the CLI and the UI receive it. */
 export type CampaignStep =
   | { node: "icp_parser"; icp: Icp }
   | { node: "prospector"; prospect: ProspectResult }
-  | { node: "researcher"; domain: string; outcome: ResearchOutcome }
+  | { node: "researcher"; domain: string; attempt: number; outcome: ResearchOutcome }
   | { node: "scorer"; leads: LeadAssessment[] }
   | { node: "copywriter"; domain: string; outcome: OutreachOutcome };
 
-const MAX_RESEARCH_ATTEMPTS = 2;
+/** What a worker reports while it runs (LangGraph's custom stream). */
+export type CampaignProgress =
+  | { kind: "started"; node: "icp_parser" | "prospector" | "scorer" }
+  | { kind: "started"; node: "researcher"; domain: string; attempt: number }
+  | { kind: "started"; node: "copywriter"; domain: string }
+  | { kind: "tool"; node: "prospector"; activity: ToolActivity }
+  | { kind: "tool"; node: "researcher"; domain: string; attempt: number; activity: ToolActivity }
+  | { kind: "writing"; domain: string; progress: WritingProgress };
+
+/** Who's watching a run: finished steps, and progress from inside the workers. */
+export interface CampaignObserver {
+  onStep?(step: CampaignStep): void;
+  onProgress?(progress: CampaignProgress): void;
+}
+
+/** A failed research run is retried once. */
+export const MAX_RESEARCH_ATTEMPTS = 2;
 
 const CampaignState = Annotation.Root({
   request: Annotation<string>(),
@@ -162,8 +191,14 @@ export function nextStep(
   return END;
 }
 
+/** Sends progress on LangGraph's custom stream (a no-op when nobody streams "custom"). */
+function reporter(config?: LangGraphRunnableConfig) {
+  return (progress: CampaignProgress) => config?.writer?.(progress);
+}
+
 export function createCampaignGraph(options: CampaignOptions) {
-  async function parseIcpNode(state: State): Promise<Update> {
+  async function parseIcpNode(state: State, config?: LangGraphRunnableConfig): Promise<Update> {
+    reporter(config)({ kind: "started", node: "icp_parser" });
     const generation = startObservation(
       "parse ICP",
       { input: state.request, model: options.provider.modelFor("fast") },
@@ -179,9 +214,15 @@ export function createCampaignGraph(options: CampaignOptions) {
     return { icp: parsed.object, usage: parsed.usage };
   }
 
-  async function prospectNode(state: State): Promise<Update> {
+  async function prospectNode(state: State, config?: LangGraphRunnableConfig): Promise<Update> {
+    const report = reporter(config);
+    report({ kind: "started", node: "prospector" });
     const result = await prospect({
-      tools: options.tools,
+      tools: observeTools(
+        options.tools,
+        (activity) => report({ kind: "tool", node: "prospector", activity }),
+        "prospector",
+      ),
       icp: state.icp!,
       asOf: options.asOf,
       crm: options.crm,
@@ -190,12 +231,22 @@ export function createCampaignGraph(options: CampaignOptions) {
     return { prospect: result };
   }
 
-  async function researchNode(task: ResearchTask): Promise<Update> {
+  async function researchNode(
+    task: ResearchTask,
+    config?: LangGraphRunnableConfig,
+  ): Promise<Update> {
+    const report = reporter(config);
+    const { domain, attempt } = task;
+    report({ kind: "started", node: "researcher", domain, attempt });
     try {
       const result = await researchCompany({
         ...options.research,
         provider: options.provider,
-        tools: options.tools,
+        tools: observeTools(
+          options.tools,
+          (activity) => report({ kind: "tool", node: "researcher", domain, attempt, activity }),
+          `${domain}-${attempt}`,
+        ),
         seller: options.seller,
         domain: task.domain,
         alsoRead: options.alsoRead?.[task.domain],
@@ -218,7 +269,8 @@ export function createCampaignGraph(options: CampaignOptions) {
     }
   }
 
-  function scoreNode(state: State): Update {
+  function scoreNode(state: State, config?: LangGraphRunnableConfig): Update {
+    reporter(config)({ kind: "started", node: "scorer" });
     const leads = state.prospect!.candidates.flatMap((candidate) => {
       const outcome = state.research[candidate.domain];
       if (outcome?.status !== "done") {
@@ -264,8 +316,13 @@ export function createCampaignGraph(options: CampaignOptions) {
   }
 
   /** Needs the state (the request, the research), which a Send payload doesn't carry. */
-  async function copywriterNode(task: WritingTask & { state: State }): Promise<Update> {
+  async function copywriterNode(
+    task: WritingTask & { state: State },
+    config?: LangGraphRunnableConfig,
+  ): Promise<Update> {
     const { state, domain } = task;
+    const report = reporter(config);
+    report({ kind: "started", node: "copywriter", domain });
     const research = state.research[domain];
     const candidate = state.prospect?.candidates.find((c) => c.domain === domain);
     try {
@@ -280,6 +337,7 @@ export function createCampaignGraph(options: CampaignOptions) {
         candidate,
         research: research.result,
         maxDrafts: options.outreach.maxDrafts,
+        onProgress: (progress) => report({ kind: "writing", domain, progress }),
       });
       return { outreach: { [domain]: { status: "done", result } }, usage: result.usage };
     } catch (error) {
@@ -369,7 +427,12 @@ function toSteps(node: string, update: Update): CampaignStep[] {
   if (node === "icp_parser" && u.icp) return [{ node, icp: u.icp }];
   if (node === "prospector" && u.prospect) return [{ node, prospect: u.prospect }];
   if (node === "researcher" && u.research) {
-    return Object.entries(u.research).map(([domain, outcome]) => ({ node, domain, outcome }));
+    return Object.entries(u.research).map(([domain, outcome]) => ({
+      node,
+      domain,
+      attempt: u.attempts?.[domain] ?? 1,
+      outcome,
+    }));
   }
   if (node === "scorer" && u.leads) return [{ node, leads: u.leads }];
   if (node === "copywriter" && u.outreach) {
@@ -379,16 +442,20 @@ function toSteps(node: string, update: Update): CampaignStep[] {
 }
 
 /**
- * Runs a campaign end to end. `onStep` is called as each worker finishes, which is how the CLI
- * (and, on day 4, the UI) shows progress live.
+ * Runs a campaign end to end. The observer hears each finished step and the workers' progress
+ * as it happens, which is how the CLI and the UI show a run live. A plain function gets the
+ * finished steps only.
  */
 export async function runCampaign(
   request: string,
   options: CampaignOptions,
-  onStep?: (step: CampaignStep) => void,
+  observer?: CampaignObserver | ((step: CampaignStep) => void),
 ): Promise<CampaignResult> {
   const graph = createCampaignGraph(options);
   const started = performance.now();
+  // Called as methods (not destructured), so an observer class keeps its `this`.
+  const watcher: CampaignObserver =
+    typeof observer === "function" ? { onStep: observer } : (observer ?? {});
   return propagateAttributes(
     {
       traceName: "run-campaign",
@@ -403,16 +470,19 @@ export async function runCampaign(
           const input = campaignInput(request, options.outreach !== undefined);
           let state = { ...input } as State;
           const stream = await graph.stream(input, {
-            streamMode: ["updates", "values"],
+            streamMode: ["updates", "values", "custom"],
             maxConcurrency: options.concurrency ?? 2,
             recursionLimit: recursionLimit(options.maxCompanies ?? 5),
+            signal: options.signal,
           });
           for await (const [mode, chunk] of stream) {
             if (mode === "values") {
               state = chunk as State;
-            } else if (onStep) {
+            } else if (mode === "custom") {
+              watcher.onProgress?.(chunk as CampaignProgress);
+            } else if (watcher.onStep) {
               for (const [node, update] of Object.entries(chunk as Record<string, Update>)) {
-                for (const step of toSteps(node, update)) onStep(step);
+                for (const step of toSteps(node, update)) watcher.onStep(step);
               }
             }
           }
