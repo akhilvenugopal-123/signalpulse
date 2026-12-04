@@ -1,0 +1,71 @@
+/**
+ * Renders no UI: the campaign agent's AG-UI endpoint. POST an AG-UI RunAgentInput with the rep's
+ * request as the last user message; the answer is a Server-Sent Events stream of AG-UI events
+ * (run lifecycle, subagents, tool calls, state deltas, messages) that the /campaign page, or
+ * any AG-UI client, renders live. `forwardedProps.drill: true` turns on the injection drill.
+ */
+import { contentToText } from "@ag-ui/core";
+import { RunAgentInputSchema } from "@ag-ui/core/schemas";
+import { MAX_REQUEST_LENGTH, sseStream, streamCampaign } from "@signalpulse/agents";
+
+import { campaignStreamOptions } from "@/lib/campaign-runtime";
+
+/** A full run takes 3 to 4 minutes on the free model tier. */
+export const maxDuration = 300;
+
+/** One run at a time: the free tier's rate limits can't take two, and a demo doesn't need it. */
+let activeRun: string | undefined;
+
+function problem(status: number, error: string): Response {
+  return Response.json({ error }, { status });
+}
+
+async function* releaseWhenDone<T>(events: AsyncIterable<T>, release: () => void) {
+  try {
+    yield* events;
+  } finally {
+    release();
+  }
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const parsed = RunAgentInputSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return problem(400, "Expected an AG-UI RunAgentInput.");
+  const input = parsed.data;
+
+  const lastUser = input.messages.findLast((message) => message.role === "user");
+  const text = lastUser?.role === "user" ? contentToText(lastUser.content).trim() : "";
+  if (!text) return problem(400, "Send the request as a user message.");
+  if (text.length > MAX_REQUEST_LENGTH) {
+    return problem(400, `The request is too long (${MAX_REQUEST_LENGTH} characters max).`);
+  }
+  if (activeRun) return problem(409, "A campaign is already running. Try again when it ends.");
+
+  activeRun = input.runId;
+  const release = () => {
+    if (activeRun === input.runId) activeRun = undefined;
+  };
+  try {
+    const options = await campaignStreamOptions({
+      threadId: input.threadId,
+      runId: input.runId,
+      request: text,
+      drill: (input.forwardedProps as { drill?: unknown } | undefined)?.drill === true,
+      signal: request.signal,
+    });
+    const events = releaseWhenDone(streamCampaign(options), release);
+    return new Response(sseStream(events), {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        // Don't let a proxy hold events back until the run ends.
+        "X-Accel-Buffering": "no",
+      },
+    });
+  } catch (error) {
+    release();
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("[campaign] couldn't start:", error);
+    return problem(503, `The campaign couldn't start: ${message}`);
+  }
+}

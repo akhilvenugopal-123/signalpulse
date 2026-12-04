@@ -1,7 +1,6 @@
 import { END, Send } from "@langchain/langgraph";
-import type { CompletionRequest } from "@signalpulse/llm";
-import { createFakeEmbedder, createFakeProvider, type FakeTurn } from "@signalpulse/llm/testing";
-import { caseStudies, DEMO_ICP, findCompanyBySlug, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import { createFakeEmbedder, createFakeProvider } from "@signalpulse/llm/testing";
+import { caseStudies, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { gradeCampaign } from "../eval/grade-campaign";
@@ -10,13 +9,13 @@ import { createCaseStudyRetriever } from "../rag/retriever";
 import { createMemoryStore } from "../rag/store";
 import type { ResearchResult } from "../research/agent";
 import { connectResearchTools, type ResearchTools } from "../research/mcp-tools";
-import { SUBMIT_REPORT_TOOL } from "../research/prompt";
 import type { ReportedSignal, ResearchReport } from "../research/report";
 import { ACME_TRUST } from "../seller";
 import { crmExclusionReason, sandboxCrm } from "./crm";
 import { nextStep, runCampaign, type CampaignStep } from "./pipeline";
 import { industryFilter, prospect, searchFiltersFor } from "./prospect";
 import { scoreLead } from "./score";
+import { scriptedModel } from "./scripted";
 
 let tools: ResearchTools;
 beforeAll(async () => {
@@ -181,7 +180,9 @@ describe("scoreLead", () => {
     });
     expect(lead.status).toBe("disqualified");
     expect(lead.score).toBe(85);
-    expect(lead.reasons).toEqual(["Does the company already have a SOC 2 report? certified"]);
+    expect(lead.reasons).toEqual([
+      "Does the company already have a SOC 2 report? Verified answer: certified",
+    ]);
   });
 
   it("disqualifies a weak fit with the reasons, and gives part marks for unproven facts", () => {
@@ -289,77 +290,6 @@ describe("supervisor routing", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-
-/** What each company's trust page lets a careful researcher say. */
-const TRUST: Record<string, { soc2: [string, string]; iso27001?: [string, string] }> = {
-  supportbay: {
-    soc2: ["planned", "SOC 2 Type II: planned. Our first audit window opens in Q1 2027."],
-    iso27001: ["no", "ISO 27001: not yet."],
-  },
-  talentgrid: { soc2: ["none", "SOC 2: not yet. We are building our security programme."] },
-  tallyverse: {
-    soc2: ["certified", "Tallyverse holds a SOC 2 Type II report"],
-    iso27001: ["certified", "and is ISO 27001 certified"],
-  },
-};
-
-/** A scripted copywriter: cites the first case study offered and the first fact. */
-function scriptedEmail(request: CompletionRequest): string {
-  const prompt = request.messages[0]!.content as string;
-  const company = /Write the email to (.+)\.$/m.exec(prompt)![1]!;
-  const slug = /^\[([a-z0-9-]+)\] /m.exec(prompt)![1]!;
-  const customer = slug.charAt(0).toUpperCase() + slug.slice(1).split("-")[0]!;
-  return JSON.stringify({
-    subject: `${company} and SOC 2`,
-    body:
-      `Hi {{first_name}},\n\n${company}'s security page says SOC 2 isn't done yet, and enterprise ` +
-      `buyers ask for it. ${customer} got there with Acme Trust.\n\nOpen to a 20-minute call?\n\n{{sender_name}}`,
-    factIds: ["F1"],
-    caseStudy: slug,
-  });
-}
-
-const ALL_FIVES = {
-  scores: { specificity: 5, relevance: 5, accuracy: 5, clarity: 5, tone: 5 },
-  feedback: [],
-};
-
-/** A scripted researcher: reads the trust page, then reports what it says. */
-function scriptedModel(failFirst: string) {
-  const turns = new Map<string, number>();
-  return (request: CompletionRequest): string | FakeTurn => {
-    if (request.system?.startsWith("You write cold emails")) return scriptedEmail(request);
-    if (request.system?.startsWith("You review cold sales emails")) {
-      return JSON.stringify(ALL_FIVES);
-    }
-    if (request.jsonSchema) return JSON.stringify(EXPECTED_DEMO_ICP);
-    const domain = /Research one company, ([a-z]+)\.example/.exec(request.system ?? "")![1]!;
-    const turn = (turns.get(domain) ?? 0) + 1;
-    turns.set(domain, turn);
-    if (domain === failFirst && turn === 1) throw new Error("Gemini rate limit hit");
-    if (turn === 1 || (domain === failFirst && turn === 2)) {
-      return {
-        toolCalls: [{ name: "fetch_page", args: { url: `https://${domain}.example/security` } }],
-      };
-    }
-    const company = findCompanyBySlug(domain)!;
-    const trust = TRUST[domain];
-    const url = `https://${domain}.example/security`;
-    const answer = (entry?: [string, string]) =>
-      entry ? { answer: entry[0], evidence: entry[1], sourceUrl: url } : { answer: "unknown" };
-    const report: ResearchReport = {
-      companyName: company.name,
-      summary: company.tagline,
-      sellsToEnterprise: company.enterprise.plan ? "yes" : "no",
-      customerRegions: company.enterprise.customerRegions,
-      qualification: { soc2: answer(trust?.soc2), iso27001: answer(trust?.iso27001) },
-      signals: [],
-    };
-    return {
-      toolCalls: [{ name: SUBMIT_REPORT_TOOL, args: report as unknown as Record<string, unknown> }],
-    };
-  };
-}
 
 describe("runCampaign", () => {
   it("runs request -> ICP -> prospects -> parallel research -> scored leads, retrying a failure", async () => {

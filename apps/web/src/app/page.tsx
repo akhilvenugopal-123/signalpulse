@@ -1,8 +1,10 @@
 /**
  * Renders the landing page at / (http://localhost:3000): the SignalPulse intro, the "Build plan"
- * checklist, the "Browse the sandbox internet" button and the model providers footer.
+ * checklist, the "Run a campaign" and "Browse the sandbox internet" buttons and the model
+ * providers footer.
  */
 import { PROVIDER_IDS } from "@signalpulse/llm";
+import Link from "next/link";
 
 const BUILD_STEPS = [
   { label: "Foundations: repo, Postgres + pgvector, sandbox internet, LLM layer", done: true },
@@ -10,7 +12,7 @@ const BUILD_STEPS = [
   { label: "Research agent: LangGraph + MCP, injection defense, grounding, Langfuse", done: true },
   { label: "Multi-agent pipeline (supervisor, ReAct workers) and eval v0", done: true },
   { label: "RAG: case studies, hybrid search, reranking, critic loop", done: true },
-  { label: "Live agent stream (AG-UI) and lead cards", done: false },
+  { label: "Live agent stream (AG-UI) and lead cards", done: true },
   { label: "Human approval queue and memory", done: false },
   { label: "A2A compliance agent and evals in CI", done: false },
   { label: "Deploy (Vercel + Neon) with replay mode", done: false },
@@ -64,12 +66,20 @@ export default function Home() {
         </ol>
       </section>
 
-      <a
-        href="/sandbox"
-        className="self-start rounded-md border border-foreground/15 px-4 py-2 text-sm font-medium hover:bg-foreground/5"
-      >
-        Browse the sandbox internet →
-      </a>
+      <div className="flex flex-wrap gap-3">
+        <Link
+          href="/campaign"
+          className="rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background hover:opacity-90"
+        >
+          Run a campaign →
+        </Link>
+        <a
+          href="/sandbox"
+          className="rounded-md border border-foreground/15 px-4 py-2 text-sm font-medium hover:bg-foreground/5"
+        >
+          Browse the sandbox internet →
+        </a>
+      </div>
 
       <footer className="font-mono text-xs text-foreground/50">
         Model providers: {PROVIDER_IDS.join(" · ")}

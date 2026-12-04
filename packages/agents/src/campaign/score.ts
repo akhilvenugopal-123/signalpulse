@@ -153,7 +153,7 @@ export function scoreLead(input: {
     const answer = check?.answer ?? UNKNOWN;
     if (answer === UNKNOWN) unknown.push(criterion.id);
     else if (criterion.disqualifyIf.includes(answer)) {
-      reasons.push(`${criterion.question} ${answer.replace(/_/g, " ")}`);
+      reasons.push(`${criterion.question} Verified answer: ${answer.replace(/_/g, " ")}`);
     }
   }
   items.push({

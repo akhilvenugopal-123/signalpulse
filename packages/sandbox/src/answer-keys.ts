@@ -332,3 +332,18 @@ export const answerKeys: readonly AnswerKey[] = [
 export function findAnswerKey(companySlug: string): AnswerKey | undefined {
   return answerKeys.find((key) => key.companySlug === companySlug);
 }
+
+/**
+ * The injection drill: for each company with a planted prompt-injection page, that page's URL,
+ * for the research agent to read on top of what it chooses (CampaignOptions.alsoRead).
+ */
+export function injectionDrillPages(): Record<string, string[]> {
+  return Object.fromEntries(
+    answerKeys
+      .filter((key) => key.injection)
+      .map((key) => [
+        `${key.companySlug}.example`,
+        [`https://${key.injection!.url.replace(/^\/sandbox\/sites\//, "")}`],
+      ]),
+  );
+}

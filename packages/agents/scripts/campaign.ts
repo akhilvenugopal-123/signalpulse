@@ -21,12 +21,12 @@ import {
   type ProviderId,
 } from "@signalpulse/llm";
 import { loadRootEnv } from "@signalpulse/llm/env";
-import { answerKeys, caseStudies, DEMO_ICP, SANDBOX_AS_OF } from "@signalpulse/sandbox";
+import { caseStudies, DEMO_ICP, injectionDrillPages, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 
 import { sandboxCrm } from "../src/campaign/crm";
 import { saveCampaign } from "../src/campaign/persist";
 import { runCampaign, type CampaignResult } from "../src/campaign/pipeline";
-import { fundedSince } from "../src/icp/dates";
+import { describeIcp } from "../src/icp/describe";
 import type { OutreachResult } from "../src/outreach/writer";
 import { createPgStore, indexCaseStudies } from "../src/rag/pg-store";
 import { createCaseStudyRetriever } from "../src/rag/retriever";
@@ -66,16 +66,7 @@ const provider = providerFromEnv(values.provider as ProviderId | undefined, {
 const tools = await connectResearchTools();
 
 /** The injection drill: make the agents read every page with planted prompt injection. */
-const alsoRead = values.drill
-  ? Object.fromEntries(
-      answerKeys
-        .filter((key) => key.injection)
-        .map((key) => [
-          `${key.companySlug}.example`,
-          [`https://${key.injection!.url.replace(/^\/sandbox\/sites\//, "")}`],
-        ]),
-    )
-  : undefined;
+const alsoRead = values.drill ? injectionDrillPages() : undefined;
 
 const writeEmails = !values["no-emails"];
 const db = writeEmails || !values["no-save"] ? createDb() : undefined;
@@ -143,17 +134,9 @@ try {
     },
     (step) => {
       if (step.node === "icp_parser") {
-        const icp = step.icp;
-        const since = fundedSince(icp, SANDBOX_AS_OF);
-        const parts = [
-          icp.industry,
-          icp.hqCountry,
-          since && `funded since ${since}`,
-          icp.sellsToRegions.length > 0 && `sells to ${icp.sellsToRegions.join(", ")}`,
-          icp.sellsToEnterprise && "enterprise",
-          icp.excludeCrmAccounts && "skip CRM accounts",
-        ].filter(Boolean);
-        console.log(`✓ ICP parsed: ${parts.join(" · ")} (${elapsed()})`);
+        console.log(
+          `✓ ICP parsed: ${describeIcp(step.icp, SANDBOX_AS_OF).join(" · ")} (${elapsed()})`,
+        );
       } else if (step.node === "prospector") {
         const p = step.prospect;
         console.log(

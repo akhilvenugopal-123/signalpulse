@@ -66,3 +66,82 @@ export async function connectResearchTools(options: ConnectOptions = {}): Promis
     },
   };
 }
+
+/** One tool call as the live UI sees it: when it starts, and how it ended. */
+export type ToolActivity =
+  | { phase: "start"; callId: string; name: string; args: Record<string, unknown> }
+  | {
+      phase: "end";
+      callId: string;
+      name: string;
+      ok: boolean;
+      latencyMs: number;
+      /** One line about the result, e.g. `Read "Pricing"`. Never the page text itself. */
+      summary: string;
+    };
+
+const RESULT_NOUNS: Record<string, string> = {
+  search_companies: "companies",
+  find_hiring_signals: "open roles",
+  search_news: "articles",
+};
+
+/** A one-line, display-only description of a tool result. */
+export function summarizeToolResult(name: string, outcome: ToolOutcome): string {
+  const s = outcome.structured;
+  if (outcome.isError || !s) return outcome.text.split("\n")[0]!.slice(0, 160);
+  if (Array.isArray(s.results)) return `${s.results.length} ${RESULT_NOUNS[name] ?? "results"}`;
+  if (name === "fetch_page") {
+    const hidden = s.hiddenContent as { passages: number } | undefined;
+    const title = typeof s.title === "string" && s.title ? `"${s.title}"` : String(s.url);
+    return `Read ${title}${hidden ? `, removed ${hidden.passages} hidden passage(s)` : ""}`;
+  }
+  if (Array.isArray(s.technologies)) {
+    const names = (s.technologies as { name: string }[]).map((t) => t.name);
+    return names.length > 0 ? `Detected ${names.join(", ")}` : "No technologies detected";
+  }
+  return "Done";
+}
+
+/**
+ * Wraps the tools so every call is reported as it starts and ends, for the live UI. The agent
+ * and the tools are unchanged; the summary describes the result without passing page text on.
+ */
+export function observeTools(
+  tools: ResearchTools,
+  onActivity: (activity: ToolActivity) => void,
+  idPrefix: string,
+): ResearchTools {
+  let calls = 0;
+  return {
+    definitions: tools.definitions,
+    close: () => tools.close(),
+    async call(name, args) {
+      const callId = `${idPrefix}-${++calls}`;
+      onActivity({ phase: "start", callId, name, args });
+      const started = performance.now();
+      try {
+        const outcome = await tools.call(name, args);
+        onActivity({
+          phase: "end",
+          callId,
+          name,
+          ok: !outcome.isError,
+          latencyMs: Math.round(performance.now() - started),
+          summary: summarizeToolResult(name, outcome),
+        });
+        return outcome;
+      } catch (error) {
+        onActivity({
+          phase: "end",
+          callId,
+          name,
+          ok: false,
+          latencyMs: Math.round(performance.now() - started),
+          summary: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    },
+  };
+}
