@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 
 import { defineConfig } from "drizzle-kit";
 
+import { databaseUrl } from "./src/client";
+
 // One .env at the repo root serves every package. pnpm runs this from packages/db.
 const rootEnv = resolve(process.cwd(), "../../.env");
 if (!process.env.DATABASE_URL && existsSync(rootEnv)) {
@@ -19,7 +21,7 @@ export default defineConfig({
   dialect: "postgresql",
   schema: "./src/schema.ts",
   out: "./migrations",
-  dbCredentials: { url },
+  dbCredentials: { url: databaseUrl(url) },
   strict: true,
   verbose: true,
 });

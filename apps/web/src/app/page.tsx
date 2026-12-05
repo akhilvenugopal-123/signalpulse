@@ -15,7 +15,7 @@ const BUILD_STEPS = [
   { label: "Live agent stream (AG-UI) and lead cards", done: true },
   { label: "Human approval queue and memory", done: true },
   { label: "A2A compliance agent and evals in CI", done: true },
-  { label: "Deploy (Vercel + Neon) with replay mode", done: false },
+  { label: "Deploy (Vercel + Neon) with replay mode", done: true },
   { label: "Demo video", done: false },
 ] as const;
 

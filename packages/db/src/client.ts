@@ -22,6 +22,32 @@ export function createDb(connectionString = process.env.DATABASE_URL): Database 
     );
   }
 
-  const pool = new Pool({ connectionString, max: 5 });
+  const pool = new Pool({ connectionString: databaseUrl(connectionString), max: 5 });
   return drizzle({ client: pool, schema });
+}
+
+/**
+ * The connection string as pasted, minus the wrapping a .env file allows: surrounding spaces
+ * and quotes. A dashboard field (Vercel's) keeps quotes as part of the value, and node-postgres
+ * then fails at the first query with an unrelated-looking DNS error, so they're removed here and
+ * anything that still isn't a Postgres URL fails at once, saying why.
+ */
+export function databaseUrl(raw: string): string {
+  const url = raw
+    .trim()
+    .replace(/^(["'])([\s\S]*)\1$/, "$2")
+    .trim();
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // reported below
+  }
+  if (!parsed || !/^postgres(ql)?:$/.test(parsed.protocol) || !parsed.hostname) {
+    throw new Error(
+      "DATABASE_URL isn't a Postgres connection string. It should look like " +
+        "postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require (no quotes, no `psql`).",
+    );
+  }
+  return url;
 }
