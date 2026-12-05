@@ -5,18 +5,25 @@
  *   LIVE_INFRA=1 pnpm --filter @signalpulse/agents exec vitest run src/outreach/outbox.infra.test.ts
  */
 import { loadRootEnv } from "@signalpulse/llm/env";
-import { createDb, eq, outboxMessages } from "@signalpulse/db";
-import { afterAll, describe, expect, it } from "vitest";
+import { createDb, eq, outboxMessages, type Database } from "@signalpulse/db";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { sandboxOnly } from "./mailer";
 import { createOutboxMailer, findOutboxMessage, listOutbox } from "./outbox";
 
 describe.skipIf(!process.env.LIVE_INFRA)("outbox on Postgres", () => {
-  loadRootEnv();
-  const db = createDb();
+  // Connect in beforeAll, not here: a skipped describe's body still runs (to collect its
+  // tests), and without a database that would fail the whole test run.
+  let db: Database;
   const sent: string[] = [];
 
+  beforeAll(() => {
+    loadRootEnv();
+    db = createDb();
+  });
+
   afterAll(async () => {
+    if (!db) return;
     for (const id of sent) await db.delete(outboxMessages).where(eq(outboxMessages.id, id));
     await db.$client.end();
   });
