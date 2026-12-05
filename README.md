@@ -4,23 +4,25 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 5 of 8 (human approval with a LangGraph interrupt, sending to a test
-> inbox, and memory that learns from the rep's edits). Foundations, the MCP server, the
-> research agent, the multi-agent pipeline, outreach with RAG and a critic, and the live AG-UI
-> stream are done.
+> Status: demo sprint, day 6 of 8 (a compliance agent the campaign asks over A2A, and the eval
+> running in CI on recorded model answers). Foundations, the MCP server, the research agent,
+> the multi-agent pipeline, outreach with RAG and a critic, the live AG-UI stream, and human
+> approval with memory are done.
 
 ## Repo layout
 
 ```
 apps/
-  web/            Next.js app: the live campaign page, its AG-UI endpoint, the MCP endpoint
-                  and the sandbox internet
+  web/            Next.js app: the live campaign page, its AG-UI endpoint, the MCP and A2A
+                  endpoints, and the sandbox internet
 packages/
   agents/         Agents: ICP parsing, research, campaign supervisor, scoring, case study
                   retrieval (RAG), copywriter + critic, human review and sending, preference
-                  memory, the AG-UI event stream, evals, tracing
+                  memory, the AG-UI event stream, the A2A compliance client, evals, tracing
+  compliance-agent/  A2A agent that owns the CRM and do-not-contact list
   db/             Drizzle schema, migrations and client (Postgres + pgvector)
-  llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output
+  llm/            Provider-agnostic LLM layer: Gemini and Ollama adapters, structured output,
+                  record and replay
   mcp-research/   MCP server with the research tools (search, hiring signals, news, pages, tech stack)
   sandbox/        Fictional internet (company sites, news, job board) + answer keys
 ```
@@ -271,16 +273,16 @@ which decides what runs next.
                 └─► END  ◄──────────────────────────┘  every worker returns to the supervisor
 ```
 
-| Worker     | What it does                                                                                                                    | Model? |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| icp_parser | Turns the request into a validated ICP                                                                                          | Yes    |
-| prospector | Maps the ICP to `search_companies` filters over MCP, then drops companies the CRM rules out (existing accounts, do-not-contact) | No     |
-| researcher | The research agent above, one instance per company, run in parallel                                                             | Yes    |
-| scorer     | Scores each company against the ICP with a fixed points rubric                                                                  | No     |
-| copywriter | Retrieves the closest case studies, drafts an email, and has it reviewed and rewritten (see below)                              | Yes    |
-| approval   | Pauses the run with a LangGraph interrupt until the rep approves, edits or rejects each email                                   | No     |
-| sender     | Sends the approved emails (Mailpit locally), to the contact the CRM has for each company                                        | No     |
-| learner    | Turns the rep's edits and rejections into preferences for future emails                                                         | Yes    |
+| Worker     | What it does                                                                                                             | Model? |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------ | ------ |
+| icp_parser | Turns the request into a validated ICP                                                                                   | Yes    |
+| prospector | Maps the ICP to `search_companies` filters over MCP, then drops companies the compliance agent rules out, asked over A2A | No     |
+| researcher | The research agent above, one instance per company, run in parallel                                                      | Yes    |
+| scorer     | Scores each company against the ICP with a fixed points rubric                                                           | No     |
+| copywriter | Retrieves the closest case studies, drafts an email, and has it reviewed and rewritten (see below)                       | Yes    |
+| approval   | Pauses the run with a LangGraph interrupt until the rep approves, edits or rejects each email                            | No     |
+| sender     | Asks the compliance agent again, then sends each approved email (Mailpit locally) to the company's contact               | No     |
+| learner    | Turns the rep's edits and rejections into preferences for future emails                                                  | Yes    |
 
 Design choices worth knowing:
 
@@ -507,6 +509,40 @@ email landed in Mailpit, from Priya Sharma to Meera Iyer with the merge fields f
 learner kept one general lesson: "Open emails with a positive company win rather than what they
 lack".
 
+## Compliance agent: A2A
+
+The campaign doesn't read the CRM itself. `packages/compliance-agent` is a separate agent that
+owns Acme Trust's CRM and do-not-contact list, and the campaign asks it over
+[A2A (Agent2Agent)](https://a2a-protocol.org), using the official SDK (`@a2a-js/sdk`, protocol
+v1.0). In a real company this agent would belong to another team (legal or RevOps); A2A is the
+contract between the two, so either side can change how it works inside.
+
+```
+ campaign (agents)                                   compliance agent
+ ─────────────────                                   ────────────────
+ GET  .../.well-known/agent-card.json  ───────────►  agent card: name, skill "screen_prospects",
+                                                     JSON-RPC endpoint, input and output modes
+ POST SendMessage {domains, skipExisting} ────────►  checks the CRM and do-not-contact list
+      ◄──────────────── Message: one verdict per domain (allowed, reason, CRM record) + a summary
+```
+
+- **Asked twice.** The prospector screens every company the search finds, in one message. The
+  sender asks again right before each email goes out, because the rep may approve days after the
+  draft and the company may have opted out since.
+- **Fail closed.** If the agent can't be reached, the prospector stops the campaign and the
+  sender doesn't send. Contacting someone nobody screened is the one thing the app must not do.
+- **The agent's reply is untrusted input.** The client checks it against a schema and rejects
+  verdicts about domains it didn't ask about.
+- **Rules, not a model.** "Is this domain on the do-not-contact list?" has one right answer.
+  The agent also understands a plain-text question ("May we contact ledgerkite.example?"), so
+  an LLM agent can use it too.
+- **A Message, not a Task.** Screening takes milliseconds, so the agent answers at once instead
+  of starting a long-running A2A task.
+- **Where it runs.** In process by default (scripts, tests, the web app), and over HTTP at
+  `/api/a2a/compliance` in the web app, with its card at
+  `/api/a2a/compliance/.well-known/agent-card.json`. Set `COMPLIANCE_AGENT_URL` to use a deployed
+  one. Both calls show in the live activity feed as `compliance_agent`.
+
 ## Evals
 
 `pnpm eval` runs the demo campaign with the injection drill and grades it against the sandbox
@@ -527,36 +563,57 @@ answer keys. Each metric has a target, and the run fails (exit code 1) if any is
 | Case study match       | Emails citing the story the answer key names for that company                 | 100%      |
 | Rule violations        | Rule violations left in final emails                                          | 0         |
 
-Latest live run (Gemini Flash-Lite): every metric at 100%, zero leaks. Each live run is saved to
+Latest live run (Gemini Flash-Lite): every metric at 100%, zero leaks. Each run is saved to
 `eval-results/` (git-ignored), and `pnpm eval --from <file>` re-grades a saved run without calling
 a model.
+
+### The eval in CI: record and replay
+
+CI has no API key, so it can't call Gemini. Instead it replays one recorded run through the real
+pipeline:
+
+```
+pnpm eval --record   # live run; every model answer and embedding is saved to
+                     # packages/agents/recordings/demo-campaign.json (committed)
+pnpm eval --replay   # same campaign, answers from the recording: no model, key or network
+```
+
+Each model request is keyed by a hash of everything the model would see (system prompt,
+messages, schema, tools, settings), so parallel researchers can ask in any order. Only the model
+is replayed: the MCP tools, grounding checks, scoring, the compliance agent, routing, Postgres
+retrieval and the grader all run for real. So a pull request that breaks any of them fails the
+`eval` job. A pull request that changes a prompt makes the replay miss ("no recorded answer"),
+and the fix is `pnpm eval --record` with a key.
 
 ## Commands
 
 Run from the repo root:
 
-| Command             | What it does                              |
-| ------------------- | ----------------------------------------- |
-| `pnpm install`      | Install all workspace dependencies        |
-| `pnpm dev`          | Start the Next.js dev server on port 3000 |
-| `pnpm build`        | Production build of every app             |
-| `pnpm lint`         | ESLint                                    |
-| `pnpm typecheck`    | Route type generation + `tsc --noEmit`    |
-| `pnpm test`         | Unit tests (Vitest, no network or keys)   |
-| `pnpm icp:parse`    | Parse a request into an ICP with a model  |
-| `pnpm research`     | Research one company with the agent       |
-| `pnpm campaign`     | Run a whole campaign: request to emails   |
-| `pnpm eval`         | Run and grade the demo campaign           |
-| `pnpm rag index`    | Index the case studies for search         |
-| `pnpm rag search`   | Show what each search stage returns       |
-| `pnpm rag eval`     | Compare keyword, vector, hybrid, rerank   |
-| `pnpm llm:models`   | List Gemini models your key can use       |
-| `pnpm mcp:inspect`  | Open the MCP Inspector on the MCP server  |
-| `pnpm format`       | Format with Prettier                      |
-| `pnpm format:check` | Check formatting (runs in CI)             |
+| Command              | What it does                              |
+| -------------------- | ----------------------------------------- |
+| `pnpm install`       | Install all workspace dependencies        |
+| `pnpm dev`           | Start the Next.js dev server on port 3000 |
+| `pnpm build`         | Production build of every app             |
+| `pnpm lint`          | ESLint                                    |
+| `pnpm typecheck`     | Route type generation + `tsc --noEmit`    |
+| `pnpm test`          | Unit tests (Vitest, no network or keys)   |
+| `pnpm icp:parse`     | Parse a request into an ICP with a model  |
+| `pnpm research`      | Research one company with the agent       |
+| `pnpm campaign`      | Run a whole campaign: request to emails   |
+| `pnpm eval`          | Run and grade the demo campaign           |
+| `pnpm eval --record` | ...and record the model's answers         |
+| `pnpm eval --replay` | Re-run it on the recording, no model      |
+| `pnpm rag index`     | Index the case studies for search         |
+| `pnpm rag search`    | Show what each search stage returns       |
+| `pnpm rag eval`      | Compare keyword, vector, hybrid, rerank   |
+| `pnpm llm:models`    | List Gemini models your key can use       |
+| `pnpm mcp:inspect`   | Open the MCP Inspector on the MCP server  |
+| `pnpm format`        | Format with Prettier                      |
+| `pnpm format:check`  | Check formatting (runs in CI)             |
 
 CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck, tests and build on every push
-to `main` and on pull requests. Tests use a scripted fake provider, so CI needs no API keys.
+to `main` and on pull requests, plus the replayed eval against a Postgres service container.
+Tests use a scripted fake provider and the eval uses the recording, so CI needs no API keys.
 
 ## Deploying to Vercel
 

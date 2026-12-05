@@ -34,7 +34,7 @@ import { createMemoryStore } from "../rag/store";
 import { connectResearchTools } from "../research/mcp-tools";
 import { ACME_TRUST } from "../seller";
 import { createPostgresCheckpointer } from "./checkpointer";
-import { sandboxCrm } from "./crm";
+import { complianceAgent } from "./compliance";
 import { recordReview, saveCampaign } from "./persist";
 import { loadCampaign, resumeCampaign, runCampaign, type CampaignOptions } from "./pipeline";
 import { scriptedModel } from "./scripted";
@@ -65,7 +65,7 @@ describe.skipIf(!process.env.LIVE_INFRA)("review flow on the real services", () 
       options: {
         provider: createFakeProvider(Array.from({ length: 50 }, () => model)),
         tools,
-        crm: sandboxCrm,
+        compliance: complianceAgent(),
         seller: SELLER,
         asOf: SANDBOX_AS_OF,
         concurrency: 4,

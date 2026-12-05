@@ -14,6 +14,7 @@ export type SearchMethod = "keyword" | "vector";
 export interface FusedChunk {
   chunkId: string;
   slug: string;
+  ordinal: number;
   content: string;
   rrf: number;
   /** 1-based rank in each list that returned it. */
@@ -31,6 +32,7 @@ export function reciprocalRankFusion(
       const entry = fused.get(hit.chunkId) ?? {
         chunkId: hit.chunkId,
         slug: hit.slug,
+        ordinal: hit.ordinal,
         content: hit.content,
         rrf: 0,
         ranks: {},
@@ -40,7 +42,11 @@ export function reciprocalRankFusion(
       fused.set(hit.chunkId, entry);
     });
   }
-  return [...fused.values()].sort((a, b) => b.rrf - a.rrf || a.chunkId.localeCompare(b.chunkId));
+  // Ties break on the passage (story, then position), not the database id, so the order is the
+  // same in every database.
+  return [...fused.values()].sort(
+    (a, b) => b.rrf - a.rrf || a.slug.localeCompare(b.slug) || a.ordinal - b.ordinal,
+  );
 }
 
 /** A case study's place in the fused ranking: its best chunk decides. */

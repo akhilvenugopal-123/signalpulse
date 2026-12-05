@@ -11,7 +11,7 @@ import type { ResearchResult } from "../research/agent";
 import { connectResearchTools, type ResearchTools } from "../research/mcp-tools";
 import type { ReportedSignal, ResearchReport } from "../research/report";
 import { ACME_TRUST } from "../seller";
-import { crmExclusionReason, sandboxCrm } from "./crm";
+import { complianceAgent, type ComplianceGate } from "./compliance";
 import { nextStep, runCampaign, type CampaignStep } from "./pipeline";
 import { industryFilter, prospect, searchFiltersFor } from "./prospect";
 import { scoreLead } from "./score";
@@ -41,7 +41,7 @@ describe("prospector", () => {
       tools,
       icp: EXPECTED_DEMO_ICP,
       asOf: SANDBOX_AS_OF,
-      crm: sandboxCrm,
+      compliance: complianceAgent(),
     });
     expect(result.excluded.map((e) => [e.candidate.domain, e.reason])).toEqual([
       ["ledgerkite.example", "Already in the CRM pipeline (Discovery call booked)"],
@@ -59,7 +59,7 @@ describe("prospector", () => {
       tools,
       icp: { ...EXPECTED_DEMO_ICP, excludeCrmAccounts: false },
       asOf: SANDBOX_AS_OF,
-      crm: sandboxCrm,
+      compliance: complianceAgent(),
       maxCompanies: 3,
     });
     expect(result.excluded).toEqual([]);
@@ -67,14 +67,39 @@ describe("prospector", () => {
     expect(result.overLimit).toHaveLength(2);
   });
 
-  it("always honours do-not-contact, and lets closed-lost deals back in", () => {
-    const dnc = { domain: "a.example", status: "do_not_contact" as const };
-    expect(crmExclusionReason(dnc, false)).toBe("On the do-not-contact list");
-    expect(crmExclusionReason({ domain: "a.example", status: "closed_lost" }, true)).toBeNull();
-    expect(crmExclusionReason({ domain: "a.example", status: "customer" }, true)).toBe(
-      "Already a customer",
-    );
-    expect(crmExclusionReason({ domain: "a.example", status: "in_pipeline" }, false)).toBeNull();
+  it("asks the compliance agent once, over A2A, about every company the search found", async () => {
+    const asked: string[][] = [];
+    const gate = complianceAgent();
+    const spy: ComplianceGate = {
+      screen: (domains, options) => (asked.push(domains), gate.screen(domains, options)),
+    };
+    await prospect({ tools, icp: EXPECTED_DEMO_ICP, asOf: SANDBOX_AS_OF, compliance: spy });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toHaveLength(5);
+  });
+
+  it("stops rather than contact companies nobody screened when the compliance agent is down", async () => {
+    const down = complianceAgent({ url: "http://127.0.0.1:9/a2a/compliance" });
+    await expect(
+      prospect({ tools, icp: EXPECTED_DEMO_ICP, asOf: SANDBOX_AS_OF, compliance: down }),
+    ).rejects.toThrow();
+  });
+
+  it("follows the agent's do-not-contact verdicts even for companies not in the CRM", async () => {
+    const result = await prospect({
+      tools,
+      icp: { ...EXPECTED_DEMO_ICP, excludeCrmAccounts: false },
+      asOf: SANDBOX_AS_OF,
+      compliance: complianceAgent({
+        source: {
+          lookup: async (domain) =>
+            domain === "supportbay.example" ? { domain, status: "do_not_contact" } : null,
+        },
+      }),
+    });
+    expect(result.excluded.map((e) => [e.candidate.domain, e.reason])).toEqual([
+      ["supportbay.example", "On the do-not-contact list"],
+    ]);
   });
 });
 
@@ -299,7 +324,14 @@ describe("runCampaign", () => {
 
     const result = await runCampaign(
       DEMO_ICP.query,
-      { provider, tools, crm: sandboxCrm, seller: ACME_TRUST, asOf: SANDBOX_AS_OF, concurrency: 4 },
+      {
+        provider,
+        tools,
+        compliance: complianceAgent(),
+        seller: ACME_TRUST,
+        asOf: SANDBOX_AS_OF,
+        concurrency: 4,
+      },
       (step) => steps.push(step),
     );
 
@@ -351,7 +383,7 @@ describe("runCampaign", () => {
       {
         provider,
         tools,
-        crm: sandboxCrm,
+        compliance: complianceAgent(),
         seller: ACME_TRUST,
         asOf: SANDBOX_AS_OF,
         concurrency: 4,

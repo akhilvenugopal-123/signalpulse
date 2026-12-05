@@ -42,13 +42,17 @@ export function createPgStore(db: Database, embeddingModel: string): SearchStore
       // ts_rank favors chunks with more (and rarer-in-the-chunk) matches.
       const tsquery = sql`websearch_to_tsquery('english', ${terms.join(" or ")})`;
       const score = sql<number>`ts_rank(${chunks.tsv}, ${tsquery})`.mapWith(Number);
-      return db
-        .select({ ...columns, score })
-        .from(chunks)
-        .innerJoin(caseStudies, eq(chunks.caseStudyId, caseStudies.id))
-        .where(and(ofModel, sql`${chunks.tsv} @@ ${tsquery}`))
-        .orderBy(desc(score), asc(chunks.id))
-        .limit(limit);
+      return (
+        db
+          .select({ ...columns, score })
+          .from(chunks)
+          .innerJoin(caseStudies, eq(chunks.caseStudyId, caseStudies.id))
+          .where(and(ofModel, sql`${chunks.tsv} @@ ${tsquery}`))
+          // Ties (common for keyword ranks) break on the passage itself, never on its random id,
+          // so every database returns the same order. Recorded evals replay only if it does.
+          .orderBy(desc(score), asc(caseStudies.slug), asc(chunks.ordinal))
+          .limit(limit)
+      );
     },
 
     async vector(embedding, limit): Promise<ChunkHit[]> {
@@ -58,7 +62,7 @@ export function createPgStore(db: Database, embeddingModel: string): SearchStore
         .from(chunks)
         .innerJoin(caseStudies, eq(chunks.caseStudyId, caseStudies.id))
         .where(ofModel)
-        .orderBy(distance)
+        .orderBy(distance, asc(caseStudies.slug), asc(chunks.ordinal))
         .limit(limit);
     },
 

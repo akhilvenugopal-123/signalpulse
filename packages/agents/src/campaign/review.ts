@@ -11,6 +11,7 @@ import type { ReviewFeedback, PreferenceStore } from "../memory/preferences";
 import { fillMergeFields, firstName, type Mailer, type Recipient } from "../outreach/mailer";
 import type { OutreachResult } from "../outreach/writer";
 import type { ToolActivity } from "../research/mcp-tools";
+import { observeCompliance, type ComplianceGate } from "./compliance";
 
 export interface ReviewOptions {
   /** Who each company's email goes to (the CRM or an enrichment tool, in real life). */
@@ -113,13 +114,21 @@ export function acceptedDecisions(response: unknown, request: ApprovalRequest): 
 }
 
 /**
- * Sends the approved emails, one by one. Each send's failure is caught and recorded rather than
- * thrown: if this step threw, LangGraph would run it again and send the earlier emails twice.
+ * Sends the approved emails, one by one. Right before each send the compliance agent is asked
+ * again (over A2A): the rep may approve days after the draft, and the company may have opted out
+ * or become a customer since. If the agent can't be reached, the email isn't sent (fail closed).
+ *
+ * Each send's failure is caught and recorded rather than thrown: if this step threw, LangGraph
+ * would run it again and send the earlier emails twice.
  */
 export async function sendApproved(input: {
   emails: Record<string, OutreachResult>;
   decisions: ApprovalResponse;
   review: ReviewOptions;
+  /** The compliance agent, asked again before each send. */
+  compliance: ComplianceGate;
+  /** The rep asked to skip companies already in the CRM. */
+  skipExisting: boolean;
   /** Tagged on each message, so it can be traced back to the campaign. */
   threadId?: string;
   onActivity?: (domain: string, activity: ToolActivity) => void;
@@ -145,6 +154,29 @@ export async function sendApproved(input: {
     const to = review.contactFor(domain);
     if (!to) {
       delivery[domain] = { status: "skipped", reason: "No contact for this company" };
+      continue;
+    }
+
+    const gate = observeCompliance(
+      input.compliance,
+      (activity) => input.onActivity?.(domain, activity),
+      `sender-${domain}`,
+    );
+    try {
+      const [verdict] = await gate.screen([domain], { skipExisting: input.skipExisting });
+      if (!verdict?.allowed) {
+        delivery[domain] = {
+          status: "skipped",
+          reason: `Blocked by the compliance agent: ${verdict?.reason ?? "no verdict"}`,
+        };
+        continue;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      delivery[domain] = {
+        status: "skipped",
+        reason: `Not sent: the compliance check failed (${message})`,
+      };
       continue;
     }
 

@@ -23,7 +23,7 @@ import {
 import { loadRootEnv } from "@signalpulse/llm/env";
 import { caseStudies, DEMO_ICP, injectionDrillPages, SANDBOX_AS_OF } from "@signalpulse/sandbox";
 
-import { sandboxCrm } from "../src/campaign/crm";
+import { complianceAgent } from "../src/campaign/compliance";
 import { saveCampaign } from "../src/campaign/persist";
 import { runCampaign, type CampaignResult } from "../src/campaign/pipeline";
 import { describeIcp } from "../src/icp/describe";
@@ -125,7 +125,7 @@ try {
     {
       provider,
       tools,
-      crm: sandboxCrm,
+      compliance: complianceAgent({ url: process.env.COMPLIANCE_AGENT_URL || undefined }),
       seller: ACME_TRUST,
       asOf: SANDBOX_AS_OF,
       alsoRead,

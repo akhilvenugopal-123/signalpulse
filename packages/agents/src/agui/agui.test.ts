@@ -12,7 +12,7 @@ import {
 } from "@signalpulse/sandbox";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { sandboxCrm } from "../campaign/crm";
+import { complianceAgent } from "../campaign/compliance";
 import type { CampaignResult } from "../campaign/pipeline";
 import { scriptedModel } from "../campaign/scripted";
 import { createInMemoryPreferenceStore } from "../memory/preferences";
@@ -222,7 +222,7 @@ function options(overrides: Partial<CampaignStreamOptions> = {}): CampaignStream
     campaign: {
       provider: scripted(),
       tools,
-      crm: sandboxCrm,
+      compliance: complianceAgent(),
       seller: ACME_TRUST,
       asOf: SANDBOX_AS_OF,
       concurrency: 4,
@@ -518,9 +518,10 @@ describe("human review over AG-UI", () => {
     const snapshot = second[1]!;
     if (snapshot.type !== EventType.STATE_SNAPSHOT) throw new Error("expected a snapshot");
     expect(Object.keys((snapshot.snapshot as { leads: object }).leads)).toHaveLength(5);
+    // The compliance agent is asked again (over A2A) right before the email goes out.
     expect(
       second.flatMap((e) => (e.type === EventType.TOOL_CALL_START ? [e.toolCallName] : [])),
-    ).toEqual(["send_email"]);
+    ).toEqual(["compliance_agent", "send_email"]);
     expect(sent.map((e) => e.to.email)).toEqual(["meera.iyer@supportbay.example"]);
 
     const done = await replayInBrowser(second, paused);

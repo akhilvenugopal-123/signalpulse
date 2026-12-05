@@ -12,6 +12,7 @@
   "dependencies": {
     "@ag-ui/core": "1.0.5",
     "@signalpulse/agents": "workspace:*",
+    "@signalpulse/compliance-agent": "workspace:*",
     "@signalpulse/db": "workspace:*",
     "@signalpulse/llm": "workspace:*",
     "@signalpulse/mcp-research": "workspace:*",
