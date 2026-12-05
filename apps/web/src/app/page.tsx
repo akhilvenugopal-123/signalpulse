@@ -14,7 +14,7 @@ const BUILD_STEPS = [
   { label: "RAG: case studies, hybrid search, reranking, critic loop", done: true },
   { label: "Live agent stream (AG-UI) and lead cards", done: true },
   { label: "Human approval queue and memory", done: true },
-  { label: "A2A compliance agent and evals in CI", done: false },
+  { label: "A2A compliance agent and evals in CI", done: true },
   { label: "Deploy (Vercel + Neon) with replay mode", done: false },
   { label: "Demo video", done: false },
 ] as const;
