@@ -91,8 +91,22 @@ export async function POST(request: Request): Promise<Response> {
     });
   } catch (error) {
     release();
-    const message = error instanceof Error ? error.message : String(error);
     console.error("[campaign] couldn't start:", error);
-    return problem(503, `The campaign couldn't start: ${message}`);
+    return problem(503, `The campaign couldn't start: ${startupProblem(error)}`);
   }
+}
+
+/**
+ * What to tell the visitor when the run can't start. A failed database query's message is the
+ * SQL and its parameters, which is noise to them; the driver's error underneath it ("password
+ * authentication failed", "getaddrinfo ENOTFOUND ...") says what's wrong. The full error is in
+ * the server log.
+ */
+function startupProblem(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  if (error.message.startsWith("Failed query:")) {
+    const cause = error.cause instanceof Error ? error.cause.message : "unknown error";
+    return `the database couldn't be reached (${cause}).`;
+  }
+  return error.message;
 }
