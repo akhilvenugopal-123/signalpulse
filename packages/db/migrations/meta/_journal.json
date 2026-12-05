@@ -43,6 +43,13 @@
       "when": 1796405908697,
       "tag": "0005_hitl_approval_memory",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796490458786,
+      "tag": "0006_outbox",
+      "breakpoints": true
     }
   ]
 }

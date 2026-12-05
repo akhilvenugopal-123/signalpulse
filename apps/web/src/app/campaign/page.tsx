@@ -6,6 +6,8 @@ import { DEMO_ICP, DEMO_SELLER } from "@signalpulse/sandbox";
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { REPLAY } from "@/lib/mode";
+
 import { CampaignRunner } from "./campaign-runner";
 
 export const metadata: Metadata = {
@@ -33,8 +35,20 @@ export default function CampaignPage() {
           , research each company in parallel, check every claim against its source, score the leads
           and draft an email for each one that fits. Nothing is sent: emails wait for your approval.
         </p>
+        {REPLAY && (
+          <p className="max-w-3xl rounded-md border border-foreground/15 bg-foreground/[0.03] p-3 text-sm leading-6 text-foreground/80">
+            <span className="font-medium">Hosted demo.</span> This copy replays a recorded run of
+            the example request, so there&apos;s no API key here and every visitor sees the same
+            agents at work. The request is fixed, approved emails land in the{" "}
+            <Link href="/outbox" className="underline underline-offset-2">
+              outbox
+            </Link>
+            , and learning from your edits is off (it needs a live model). Run it locally to try
+            your own request.
+          </p>
+        )}
       </header>
-      <CampaignRunner defaultRequest={DEMO_ICP.query} />
+      <CampaignRunner defaultRequest={DEMO_ICP.query} replay={REPLAY} />
     </main>
   );
 }

@@ -52,6 +52,37 @@ describe("record and replay", () => {
     expect((await replay.complete(ask("again"))).text).toBe("first");
     expect((await replay.complete(ask("again"))).text).toBe("second");
     await expect(replay.complete(ask("again"))).rejects.toThrow("asked 3 times, recorded 2");
+
+    // Shared by many runs (the hosted demo): the answers start over instead.
+    const shared = replayProvider(cassette, { cycle: true });
+    const texts = [];
+    for (let i = 0; i < 5; i++) texts.push((await shared.complete(ask("again"))).text);
+    expect(texts).toEqual(["first", "second", "first", "second", "first"]);
+  });
+
+  it("can take as long as the model took, and stops waiting when the run is stopped", async () => {
+    const cassette = emptyCassette(createFakeProvider([]));
+    const key = await completionKey(ask("slow"));
+    cassette.completions[key] = [
+      {
+        text: "done",
+        toolCalls: [],
+        provider: "gemini",
+        model: "m",
+        usage: { inputTokens: 1, outputTokens: 1 },
+        latencyMs: 400,
+      },
+    ];
+    const paced = replayProvider(cassette, { speed: 4, cycle: true });
+    const started = performance.now();
+    const answer = await paced.complete(ask("slow"));
+    expect(performance.now() - started).toBeGreaterThanOrEqual(90); // 400 ms / 4
+    expect(answer.latencyMs).toBeGreaterThanOrEqual(90);
+
+    const stop = new AbortController();
+    const pending = paced.complete(ask("slow", { signal: stop.signal }));
+    stop.abort(new Error("stopped"));
+    await expect(pending).rejects.toThrow("stopped");
   });
 
   it("misses when anything the model would see changed, and says so", async () => {

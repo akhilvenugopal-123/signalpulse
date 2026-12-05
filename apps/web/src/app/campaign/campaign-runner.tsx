@@ -72,7 +72,14 @@ function StatusLine({ run, elapsed }: { run: RunState; elapsed: number }) {
   }
 }
 
-export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
+export function CampaignRunner({
+  defaultRequest,
+  replay = false,
+}: {
+  defaultRequest: string;
+  /** The hosted demo replays a recording of the default request, with the drill on. */
+  replay?: boolean;
+}) {
   const [request, setRequest] = useState(defaultRequest);
   const [drill, setDrill] = useState(true);
   const [run, dispatch] = useReducer(reduceRun, IDLE_RUN);
@@ -187,6 +194,8 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
           rows={3}
           maxLength={2000}
           disabled={running}
+          readOnly={replay}
+          aria-describedby={replay ? "replay-note" : undefined}
           className="w-full resize-y rounded-md border border-foreground/15 bg-transparent p-3 text-sm leading-6 outline-none focus:border-foreground/40 disabled:opacity-60"
         />
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -195,7 +204,7 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
               type="checkbox"
               checked={drill}
               onChange={(e) => setDrill(e.target.checked)}
-              disabled={running}
+              disabled={running || replay}
               className="size-4 accent-foreground"
             />
             Injection drill (also read the page with a planted prompt injection)
@@ -220,6 +229,11 @@ export function CampaignRunner({ defaultRequest }: { defaultRequest: string }) {
             )}
           </div>
         </div>
+        {replay && (
+          <p id="replay-note" className="text-xs text-foreground/50">
+            Fixed in the hosted demo: it replays a recorded run of this request.
+          </p>
+        )}
         <p className="text-sm text-foreground/60" aria-live="polite">
           <StatusLine run={run} elapsed={elapsed} />
         </p>

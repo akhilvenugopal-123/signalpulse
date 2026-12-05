@@ -323,6 +323,27 @@ export const memories = pgTable(
   (t) => [index("memories_seller_kind_idx").on(t.sellerId, t.kind, t.createdAt)],
 );
 
+/**
+ * The hosted demo's outbox: emails the app "sent" where there's no Mailpit. It plays the mail
+ * system's part, so it keeps exactly what the mailer was handed (merge fields filled), not a
+ * copy rebuilt from the draft. Only sandbox .example addresses ever reach it.
+ */
+export const outboxMessages = pgTable(
+  "outbox_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    fromName: text("from_name").notNull(),
+    fromEmail: text("from_email").notNull(),
+    toName: text("to_name").notNull(),
+    toEmail: text("to_email").notNull(),
+    subject: text("subject").notNull(),
+    text: text("text").notNull(),
+    headers: jsonb("headers").$type<Record<string, string>>(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("outbox_messages_sent_at_idx").on(t.sentAt)],
+);
+
 /** Cached tool results (search, fetch, tech detection) to protect free-tier quotas. */
 export const toolCache = pgTable(
   "tool_cache",
@@ -410,4 +431,5 @@ export type ToolCacheEntry = typeof toolCache.$inferSelect;
 export type EmailDraft = typeof emailDrafts.$inferSelect;
 export type NewEmailDraft = typeof emailDrafts.$inferInsert;
 export type Memory = typeof memories.$inferSelect;
+export type OutboxMessage = typeof outboxMessages.$inferSelect;
 export type NewMemory = typeof memories.$inferInsert;
