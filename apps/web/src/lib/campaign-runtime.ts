@@ -7,6 +7,7 @@
  */
 import {
   ACME_TRUST,
+  complianceAgent,
   connectResearchTools,
   createCaseStudyRetriever,
   createMailpitMailer,
@@ -17,12 +18,12 @@ import {
   initTracing,
   pendingReviews,
   recordReview,
-  sandboxCrm,
   sandboxOnly,
   saveCampaign,
   type ApprovalResponse,
   type CampaignOptions,
   type CampaignStreamOptions,
+  type ComplianceGate,
   type CaseStudyRetriever,
   type Mailer,
   type PendingReview,
@@ -52,6 +53,7 @@ export const MAILBOX_URL = process.env.MAILPIT_URL?.trim() || "http://localhost:
 interface Runtime {
   provider: LLMProvider;
   tools: ResearchTools;
+  compliance: ComplianceGate;
   db: Database;
   retriever: CaseStudyRetriever;
   checkpointer: NonNullable<CampaignOptions["checkpointer"]>;
@@ -84,6 +86,9 @@ async function createRuntime(): Promise<Runtime> {
   return {
     provider,
     tools,
+    // The compliance agent, over A2A: in process unless COMPLIANCE_AGENT_URL points at another
+    // deployment (this app serves it at /api/a2a/compliance).
+    compliance: complianceAgent({ url: process.env.COMPLIANCE_AGENT_URL || undefined }),
     db,
     retriever,
     checkpointer: await createPostgresCheckpointer(db.$client),
@@ -121,7 +126,7 @@ export interface RunRequest {
 
 /** Everything streamCampaign needs for one run of the Acme Trust demo. */
 export async function campaignStreamOptions(run: RunRequest): Promise<CampaignStreamOptions> {
-  const { provider, tools, db, retriever, checkpointer, mailer, preferences, tracing } =
+  const { provider, tools, compliance, db, retriever, checkpointer, mailer, preferences, tracing } =
     await runtime();
   const memory = await preferences.recall(ACME_TRUST.id);
   return {
@@ -136,7 +141,7 @@ export async function campaignStreamOptions(run: RunRequest): Promise<CampaignSt
     campaign: {
       provider,
       tools,
-      crm: sandboxCrm,
+      compliance,
       seller: ACME_TRUST,
       asOf: SANDBOX_AS_OF,
       outreach: { retriever, preferences: memory.map((p) => p.content) },

@@ -25,7 +25,7 @@ import { createCaseStudyRetriever } from "../rag/retriever";
 import { createMemoryStore } from "../rag/store";
 import { connectResearchTools, type ResearchTools } from "../research/mcp-tools";
 import { ACME_TRUST } from "../seller";
-import { sandboxCrm } from "./crm";
+import { complianceAgent } from "./compliance";
 import {
   loadCampaign,
   resumeCampaign,
@@ -183,7 +183,7 @@ async function reviewedCampaign(lessons: string[], preferences?: string[]) {
   const options: CampaignOptions = {
     provider,
     tools,
-    crm: sandboxCrm,
+    compliance: complianceAgent(),
     seller: ACME_TRUST,
     asOf: SANDBOX_AS_OF,
     concurrency: 4,
@@ -260,6 +260,54 @@ describe("human review (LangGraph interrupt)", () => {
     await expect(resumeCampaign(paused.threadId!, {}, options)).rejects.toThrow(
       "isn't waiting for a review",
     );
+  });
+
+  it("asks the compliance agent again before sending, so an opt-out after the draft holds", async () => {
+    const { options, mailer } = await reviewedCampaign([]);
+    const optedOut = new Set<string>();
+    options.compliance = complianceAgent({
+      source: {
+        lookup: async (domain) =>
+          optedOut.has(domain) ? { domain, status: "do_not_contact" } : null,
+      },
+    });
+    const paused = await runCampaign(DEMO_ICP.query, options);
+    expect(paused.approval?.drafts).toHaveLength(2);
+
+    // While the drafts wait for the rep, Supportbay asks not to be contacted.
+    optedOut.add("supportbay.example");
+    const done = await resumeCampaign(
+      paused.threadId!,
+      {
+        "supportbay.example": { action: "approve" },
+        "talentgrid.example": { action: "approve" },
+      },
+      options,
+    );
+    expect(done.delivery).toMatchObject({
+      "supportbay.example": {
+        status: "skipped",
+        reason: "Blocked by the compliance agent: On the do-not-contact list",
+      },
+      "talentgrid.example": { status: "sent" },
+    });
+    expect(mailer.sent.map((m) => m.to.email)).toEqual(["arjun@talentgrid.example"]);
+  });
+
+  it("sends nothing when the compliance agent can't be reached at send time", async () => {
+    const { options, mailer } = await reviewedCampaign([]);
+    const paused = await runCampaign(DEMO_ICP.query, options);
+    const down = { ...options, compliance: complianceAgent({ url: "http://127.0.0.1:9/a2a" }) };
+    const done = await resumeCampaign(
+      paused.threadId!,
+      { "supportbay.example": { action: "approve" } },
+      down,
+    );
+    expect(done.delivery?.["supportbay.example"]).toMatchObject({
+      status: "skipped",
+      reason: expect.stringMatching(/^Not sent: the compliance check failed/),
+    });
+    expect(mailer.sent).toEqual([]);
   });
 
   it("gives the copywriter and the critic the rep's preferences", async () => {

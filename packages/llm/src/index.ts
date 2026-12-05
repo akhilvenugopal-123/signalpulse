@@ -53,3 +53,16 @@ export {
   type OllamaEmbeddingSettings,
   type OllamaSettings,
 } from "./providers/ollama";
+export {
+  completionKey,
+  embeddingKey,
+  emptyCassette,
+  parseCassette,
+  recordingEmbedder,
+  recordingProvider,
+  ReplayMissError,
+  replayEmbedder,
+  replayProvider,
+  type Cassette,
+  type ReplayProvider,
+} from "./replay";

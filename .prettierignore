@@ -8,3 +8,5 @@ node_modules
 .turbo
 dist
 out
+# Recorded model answers for the CI eval (pnpm eval --record); machine-written.
+packages/agents/recordings

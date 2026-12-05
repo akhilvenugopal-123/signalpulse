@@ -1,6 +1,6 @@
 /**
  * The prospector: turns the ICP into a company search (the MCP search_companies tool) and drops
- * companies the CRM says to skip. It's deliberately not an LLM: mapping ICP fields to search
+ * companies the compliance agent says not to contact (asked over A2A). It's deliberately not an LLM: mapping ICP fields to search
  * filters is exact work that code does reliably, for free. Search results are leads; the
  * research agent verifies them.
  */
@@ -9,7 +9,7 @@ import { startObservation } from "@langfuse/tracing";
 import { fundedSince } from "../icp/dates";
 import type { Icp } from "../icp/schema";
 import type { ResearchTools } from "../research/mcp-tools";
-import { crmExclusionReason, type Crm, type CrmRecord } from "./crm";
+import type { ComplianceGate, CrmRecord } from "./compliance";
 
 export interface Candidate {
   name: string;
@@ -25,7 +25,8 @@ export interface Candidate {
 export interface ExcludedCompany {
   candidate: Candidate;
   reason: string;
-  crm: CrmRecord;
+  /** What the CRM holds for the company, if anything. */
+  crm: CrmRecord | null;
 }
 
 export interface ProspectResult {
@@ -33,7 +34,7 @@ export interface ProspectResult {
   filters: Record<string, unknown>;
   /** Companies to research, most recently funded first. */
   candidates: Candidate[];
-  /** Companies the search found but the CRM rules out. */
+  /** Companies the search found but the compliance agent rules out. */
   excluded: ExcludedCompany[];
   /** Found but over the research limit. */
   overLimit: Candidate[];
@@ -65,7 +66,9 @@ export interface ProspectOptions {
   icp: Icp;
   /** "Today" for relative dates (the sandbox uses a fixed date). */
   asOf: string;
-  crm: Crm;
+  /** The compliance agent (A2A): who may be contacted. */
+  compliance: ComplianceGate;
+  signal?: AbortSignal;
   /** Most companies to research in one campaign (protects free-tier quotas). Default 5. */
   maxCompanies?: number;
 }
@@ -81,16 +84,32 @@ export async function prospect(options: ProspectOptions): Promise<ProspectResult
   const found = (outcome.structured?.results ?? []) as Candidate[];
   span.update({ output: { companies: found.map((c) => c.domain) } }).end();
 
+  // One A2A message for the whole list. If the agent can't be reached the campaign stops here:
+  // contacting companies nobody screened is the one thing it must never do.
+  const verdicts = await options.compliance.screen(
+    found.map((c) => c.domain),
+    {
+      skipExisting: options.icp.excludeCrmAccounts,
+      ...(options.signal && { signal: options.signal }),
+    },
+  );
+  const byDomain = new Map(verdicts.map((v) => [v.domain, v]));
   const allowed: Candidate[] = [];
   const excluded: ExcludedCompany[] = [];
   for (const candidate of found) {
-    const record = await options.crm.lookup(candidate.domain);
-    const reason = crmExclusionReason(record, options.icp.excludeCrmAccounts);
-    if (reason && record) excluded.push({ candidate, reason, crm: record });
-    else allowed.push(candidate);
+    const verdict = byDomain.get(candidate.domain);
+    if (!verdict) throw new Error(`The compliance agent gave no verdict for ${candidate.domain}`);
+    if (verdict.allowed) allowed.push(candidate);
+    else {
+      excluded.push({
+        candidate,
+        reason: verdict.reason ?? "Blocked by the compliance agent",
+        crm: verdict.record,
+      });
+    }
   }
   startObservation(
-    "crm check",
+    "compliance check (A2A)",
     {
       input: { companies: found.length, skipExisting: options.icp.excludeCrmAccounts },
       output: excluded.map((e) => ({ domain: e.candidate.domain, reason: e.reason })),

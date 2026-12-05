@@ -49,7 +49,7 @@ import type { CaseStudyRetriever } from "../rag/retriever";
 import { researchCompany, type ResearchOptions, type ResearchResult } from "../research/agent";
 import { observeTools, type ResearchTools, type ToolActivity } from "../research/mcp-tools";
 import type { SellerProfile } from "../seller";
-import type { Crm } from "./crm";
+import { observeCompliance, type ComplianceGate } from "./compliance";
 import { prospect, type ProspectResult } from "./prospect";
 import {
   acceptedDecisions,
@@ -72,7 +72,8 @@ export type OutreachOutcome =
 export interface CampaignOptions {
   provider: LLMProvider;
   tools: ResearchTools;
-  crm: Crm;
+  /** The compliance agent, asked over A2A before anyone is contacted. */
+  compliance: ComplianceGate;
   seller: SellerProfile;
   /** "Today" for relative dates. The sandbox uses its fixed SANDBOX_AS_OF. */
   asOf: string;
@@ -322,7 +323,12 @@ export function createCampaignGraph(options: CampaignOptions) {
       ),
       icp: state.icp!,
       asOf: options.asOf,
-      crm: options.crm,
+      compliance: observeCompliance(
+        options.compliance,
+        (activity) => report({ kind: "tool", node: "prospector", activity }),
+        "prospector",
+      ),
+      ...(options.signal && { signal: options.signal }),
       maxCompanies: options.maxCompanies,
     });
     return { prospect: result };
@@ -468,6 +474,8 @@ export function createCampaignGraph(options: CampaignOptions) {
       emails: writtenEmails(state.outreach),
       decisions: state.decisions ?? {},
       review: options.review!,
+      compliance: options.compliance,
+      skipExisting: state.icp!.excludeCrmAccounts,
       threadId: config?.configurable?.thread_id as string | undefined,
       onActivity: (domain, activity) => report({ kind: "tool", node: "sender", domain, activity }),
     });

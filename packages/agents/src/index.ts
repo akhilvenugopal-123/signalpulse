@@ -87,7 +87,15 @@ export {
   type ExcludedCompany,
   type ProspectResult,
 } from "./campaign/prospect";
-export { crmExclusionReason, sandboxCrm, type Crm, type CrmRecord } from "./campaign/crm";
+export {
+  complianceAgent,
+  observeCompliance,
+  type ComplianceConnectOptions,
+  type ComplianceGate,
+  type CrmRecord,
+  type ScreenOptions,
+  type Verdict,
+} from "./campaign/compliance";
 export { QUALIFY_AT, scoreLead, type LeadAssessment, type ScoreItem } from "./campaign/score";
 export {
   pendingReviews,

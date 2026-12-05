@@ -56,6 +56,17 @@ describe("reciprocal rank fusion", () => {
     expect(fused[1]!.rrf).toBeCloseTo(1 / (RRF_K + 1));
   });
 
+  it("breaks ties on the passage, not its database id, so every database agrees", () => {
+    // Same story and position, opposite random ids: the order must not change.
+    const tied = (ids: [string, string]) =>
+      reciprocalRankFusion({
+        keyword: [{ ...hit("b#1"), chunkId: ids[0] }],
+        vector: [{ ...hit("a#3"), chunkId: ids[1] }],
+      }).map((f) => `${f.slug}#${f.ordinal}`);
+    expect(tied(["0000-uuid", "ffff-uuid"])).toEqual(["a#3", "b#1"]);
+    expect(tied(["ffff-uuid", "0000-uuid"])).toEqual(["a#3", "b#1"]);
+  });
+
   it("rolls chunks up to case studies by their best chunk", () => {
     const studies = fuseByCaseStudy(
       reciprocalRankFusion({
