@@ -4,6 +4,10 @@
  * index, the checkpointer that keeps runs paused for review, the mailer (Mailpit, sandbox
  * addresses only) and the rep's learned preferences. Lives on globalThis so dev-mode reloads
  * don't open a new database pool each time.
+ *
+ * In replay mode (the hosted demo, see mode.ts) the model and embeddings come from the recorded
+ * run, emails go to the outbox table (read at /outbox) instead of Mailpit, and memory is off:
+ * learning from the rep's edits needs a live model.
  */
 import {
   ACME_TRUST,
@@ -11,11 +15,15 @@ import {
   connectResearchTools,
   createCaseStudyRetriever,
   createMailpitMailer,
+  createOutboxMailer,
   createPgPreferenceStore,
   createPgStore,
   createPostgresCheckpointer,
+  demoRecording,
+  findOutboxMessage,
   indexCaseStudies,
   initTracing,
+  listOutbox,
   pendingReviews,
   recordReview,
   sandboxOnly,
@@ -32,8 +40,15 @@ import {
   type ResearchTools,
   type Tracing,
 } from "@signalpulse/agents";
-import { createDb, type Database } from "@signalpulse/db";
-import { embedderFromEnv, providerFromEnv, type LLMProvider } from "@signalpulse/llm";
+import { createDb, type Database, type OutboxMessage } from "@signalpulse/db";
+import {
+  embedderFromEnv,
+  providerFromEnv,
+  replayEmbedder,
+  replayProvider,
+  type EmbeddingProvider,
+  type LLMProvider,
+} from "@signalpulse/llm";
 import { loadRootEnv } from "@signalpulse/llm/env";
 import {
   caseStudies,
@@ -43,12 +58,19 @@ import {
   SANDBOX_AS_OF,
 } from "@signalpulse/sandbox";
 
+import { REPLAY, REPLAY_SPEED } from "./mode";
+
 // Locally the keys live in the repo-root .env, which Next.js doesn't read from apps/web.
 // On Vercel there's no file and the project's environment variables are used.
 loadRootEnv();
 
-/** Mailpit's web UI and HTTP API (docker compose). */
-export const MAILBOX_URL = process.env.MAILPIT_URL?.trim() || "http://localhost:8025";
+/**
+ * Where a sent email can be read: Mailpit's web UI locally (docker compose), the app's own
+ * /outbox page in replay mode. Messages are at `${MAILBOX_URL}/view/<message id>` in both.
+ */
+export const MAILBOX_URL = REPLAY
+  ? "/outbox"
+  : process.env.MAILPIT_URL?.trim() || "http://localhost:8025";
 
 interface Runtime {
   provider: LLMProvider;
@@ -62,19 +84,43 @@ interface Runtime {
   tracing: Tracing;
 }
 
+async function models(): Promise<{ provider: LLMProvider; embedder: EmbeddingProvider }> {
+  if (REPLAY) {
+    const recording = await demoRecording();
+    return {
+      // One provider serves every run, so a repeated request starts its answers over.
+      provider: replayProvider(recording, { speed: REPLAY_SPEED, cycle: true }),
+      embedder: replayEmbedder(recording),
+    };
+  }
+  return {
+    provider: providerFromEnv(undefined, {
+      retry: {
+        onRetry: ({ attempt, error }) =>
+          console.log(`[campaign] ${error.kind}, retry ${attempt}: ${error.message}`),
+      },
+      fallback: {
+        onFallback: ({ from, to, error }) =>
+          console.log(`[campaign] ${from} ${error.kind}: using ${to} for the next 5 minutes`),
+      },
+    }),
+    embedder: embedderFromEnv(),
+  };
+}
+
+const shared = globalThis as typeof globalThis & {
+  signalpulseRuntime?: Promise<Runtime>;
+  signalpulseDb?: Database;
+};
+
+/** The app's one database pool. */
+function database(): Database {
+  return (shared.signalpulseDb ??= createDb());
+}
+
 async function createRuntime(): Promise<Runtime> {
-  const provider = providerFromEnv(undefined, {
-    retry: {
-      onRetry: ({ attempt, error }) =>
-        console.log(`[campaign] ${error.kind}, retry ${attempt}: ${error.message}`),
-    },
-    fallback: {
-      onFallback: ({ from, to, error }) =>
-        console.log(`[campaign] ${from} ${error.kind}: using ${to} for the next 5 minutes`),
-    },
-  });
-  const db = createDb();
-  const embedder = embedderFromEnv();
+  const { provider, embedder } = await models();
+  const db = database();
   // Only changed chunks are embedded, so after the first run this costs one database read.
   await indexCaseStudies(db, embedder, caseStudies);
   const tools = await connectResearchTools();
@@ -93,13 +139,11 @@ async function createRuntime(): Promise<Runtime> {
     retriever,
     checkpointer: await createPostgresCheckpointer(db.$client),
     // The sandbox only ever emails its fictional .example contacts.
-    mailer: sandboxOnly(createMailpitMailer(MAILBOX_URL)),
+    mailer: sandboxOnly(REPLAY ? createOutboxMailer(db) : createMailpitMailer(MAILBOX_URL)),
     preferences: createPgPreferenceStore(db),
     tracing: initTracing(),
   };
 }
-
-const shared = globalThis as typeof globalThis & { signalpulseRuntime?: Promise<Runtime> };
 
 function runtime(): Promise<Runtime> {
   shared.signalpulseRuntime ??= createRuntime().catch((error: unknown) => {
@@ -128,7 +172,9 @@ export interface RunRequest {
 export async function campaignStreamOptions(run: RunRequest): Promise<CampaignStreamOptions> {
   const { provider, tools, compliance, db, retriever, checkpointer, mailer, preferences, tracing } =
     await runtime();
-  const memory = await preferences.recall(ACME_TRUST.id);
+  // Replay can't learn (the learner needs a live model), so memory stays out of the prompts too:
+  // any preference would change them and the recording would no longer match.
+  const memory = REPLAY ? [] : await preferences.recall(ACME_TRUST.id);
   return {
     threadId: run.threadId,
     runId: run.runId,
@@ -145,9 +191,15 @@ export async function campaignStreamOptions(run: RunRequest): Promise<CampaignSt
       seller: ACME_TRUST,
       asOf: SANDBOX_AS_OF,
       outreach: { retriever, preferences: memory.map((p) => p.content) },
-      review: { contactFor: findContact, sender: DEMO_SELLER.rep, mailer, preferences },
+      review: {
+        contactFor: findContact,
+        sender: DEMO_SELLER.rep,
+        mailer,
+        ...(!REPLAY && { preferences }),
+      },
       checkpointer,
-      ...(run.drill && { alsoRead: injectionDrillPages() }),
+      // The recording was made with the drill on.
+      ...((run.drill || REPLAY) && { alsoRead: injectionDrillPages() }),
     },
     // A new run is saved whole; a resumed one updates the drafts with the rep's review.
     save: async (result) =>
@@ -158,9 +210,9 @@ export async function campaignStreamOptions(run: RunRequest): Promise<CampaignSt
   };
 }
 
-/** The rep's learned preferences, newest first. */
+/** The rep's learned preferences, newest first (none in replay mode). */
 export async function listPreferences(): Promise<Preference[]> {
-  return (await runtime()).preferences.recall(ACME_TRUST.id, 50);
+  return REPLAY ? [] : (await runtime()).preferences.recall(ACME_TRUST.id, 50);
 }
 
 export async function forgetPreference(id: string): Promise<boolean> {
@@ -170,4 +222,13 @@ export async function forgetPreference(id: string): Promise<boolean> {
 /** The approval queue: campaigns waiting for the rep's review. */
 export async function listPendingReviews(): Promise<PendingReview[]> {
   return pendingReviews((await runtime()).db, ACME_TRUST.id);
+}
+
+/** Emails sent to the outbox (replay mode), newest first. */
+export function listSentEmails(): Promise<OutboxMessage[]> {
+  return listOutbox(database());
+}
+
+export function findSentEmail(id: string): Promise<OutboxMessage | undefined> {
+  return findOutboxMessage(database(), id);
 }

@@ -65,6 +65,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:migrate
       - run: pnpm eval --replay
+      # The hosted demo's outbox, on the same database.
+      - run: pnpm --filter @signalpulse/agents exec vitest run src/outreach/outbox.infra.test.ts
+        env:
+          LIVE_INFRA: "1"
 
       - name: Keep the graded run
         if: always()

@@ -64,5 +64,6 @@ export {
   replayEmbedder,
   replayProvider,
   type Cassette,
+  type ReplayOptions,
   type ReplayProvider,
 } from "./replay";

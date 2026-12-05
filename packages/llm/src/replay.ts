@@ -125,8 +125,38 @@ export interface ReplayProvider extends LLMProvider {
   readonly misses: string[];
 }
 
+export interface ReplayOptions {
+  /**
+   * Wait as long as the model took when it was recorded, divided by this (2 = twice as fast),
+   * so a live view shows the run unfold. Default: answer at once.
+   */
+  speed?: number;
+  /**
+   * When a request has been asked more times than it was recorded, start its answers over
+   * instead of missing. For a provider shared by many runs (the hosted demo); the eval keeps
+   * the default, so an extra call shows up as a miss.
+   */
+  cycle?: boolean;
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Answers from a recording only. Never calls a model. */
-export function replayProvider(cassette: Cassette): ReplayProvider {
+export function replayProvider(cassette: Cassette, options: ReplayOptions = {}): ReplayProvider {
   const served = new Map<string, number>();
   const misses: string[] = [];
   return {
@@ -136,7 +166,8 @@ export function replayProvider(cassette: Cassette): ReplayProvider {
     async complete(request) {
       const key = await completionKey(request);
       const answers = cassette.completions[key];
-      const index = served.get(key) ?? 0;
+      let index = served.get(key) ?? 0;
+      if (options.cycle && answers && index >= answers.length) index = 0;
       const answer = answers?.[index];
       if (!answer) {
         const detail = answers
@@ -146,7 +177,9 @@ export function replayProvider(cassette: Cassette): ReplayProvider {
         throw new ReplayMissError("model request", detail);
       }
       served.set(key, index + 1);
-      return { ...structuredClone(answer), latencyMs: 0 };
+      const started = performance.now();
+      if (options.speed) await wait(answer.latencyMs / options.speed, request.signal);
+      return { ...structuredClone(answer), latencyMs: Math.round(performance.now() - started) };
     },
   };
 }

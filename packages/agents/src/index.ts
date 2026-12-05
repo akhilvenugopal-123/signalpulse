@@ -126,6 +126,8 @@ export {
   type OutgoingEmail,
   type Recipient,
 } from "./outreach/mailer";
+export { createOutboxMailer, findOutboxMessage, listOutbox } from "./outreach/outbox";
+export { demoRecording } from "./eval/recording";
 export {
   acceptablePreferences,
   createInMemoryPreferenceStore,

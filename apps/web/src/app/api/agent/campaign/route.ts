@@ -19,6 +19,10 @@ import {
 } from "@signalpulse/agents";
 
 import { campaignStreamOptions } from "@/lib/campaign-runtime";
+import { REPLAY, REPLAY_REQUEST } from "@/lib/mode";
+
+const sameText = (a: string, b: string) =>
+  a.replace(/s+/g, " ").trim().toLowerCase() === b.replace(/s+/g, " ").trim().toLowerCase();
 
 /** A full run takes 3 to 4 minutes on the free model tier. */
 export const maxDuration = 300;
@@ -52,6 +56,13 @@ export async function POST(request: Request): Promise<Response> {
   if (!resume && !reopen && !text) return problem(400, "Send the request as a user message.");
   if (text.length > MAX_REQUEST_LENGTH) {
     return problem(400, `The request is too long (${MAX_REQUEST_LENGTH} characters max).`);
+  }
+  if (REPLAY && text && !sameText(text, REPLAY_REQUEST)) {
+    return problem(
+      400,
+      "This hosted demo replays a recorded run of the example request, so it can't run a " +
+        "different one. Run SignalPulse locally to try your own.",
+    );
   }
   if (activeRun) return problem(409, "A campaign is already running. Try again when it ends.");
 

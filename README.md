@@ -4,10 +4,10 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 6 of 8 (a compliance agent the campaign asks over A2A, and the eval
-> running in CI on recorded model answers). Foundations, the MCP server, the research agent,
-> the multi-agent pipeline, outreach with RAG and a critic, the live AG-UI stream, and human
-> approval with memory are done.
+> Status: demo sprint, day 7 of 8 (the hosted demo: Vercel + Neon, replaying the recorded run
+> with no API key, and an outbox for sent emails). Foundations, the MCP server, the research
+> agent, the multi-agent pipeline, outreach with RAG and a critic, the live AG-UI stream, human
+> approval with memory, and the A2A compliance agent with evals in CI are done.
 
 ## Repo layout
 
@@ -615,7 +615,39 @@ CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck, tests and bu
 to `main` and on pull requests, plus the replayed eval against a Postgres service container.
 Tests use a scripted fake provider and the eval uses the recording, so CI needs no API keys.
 
-## Deploying to Vercel
+## Hosted demo: Vercel + Neon in replay mode
 
-Import the GitHub repo in Vercel and set **Root Directory** to `apps/web`. Vercel detects pnpm
-and Turborepo automatically.
+The hosted copy runs with `LLM_MODE=replay`: it answers from the recorded run of the example
+request (the same recording CI uses), so there's no API key on the server, no free-tier quota to
+burn, and every visitor sees the same agents at work. Everything except the model runs for real:
+the MCP tools, the A2A compliance agent, grounding, scoring, retrieval on Neon's pgvector, the
+LangGraph checkpointer and the human review.
+
+| Locally (live)                     | Hosted (replay)                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------- |
+| Any request, Gemini or Ollama      | The example request only (others get a clear 400), the injection drill always on      |
+| Emails go to Mailpit               | Emails go to the `outbox_messages` table, read at `/outbox`                           |
+| Learns preferences from edits      | Memory off: the learner needs a live model, and a preference would change the prompts |
+| Runs take 3 to 4 min (rate limits) | About 1.5 min: each answer waits as long as the model took (`REPLAY_SPEED` to change) |
+
+To try replay mode locally, add `LLM_MODE=replay` to the root `.env` and run `pnpm dev`
+(restart it after changing the variable). It uses your local Postgres; the hosted copy uses Neon.
+
+### Deploying
+
+1. **Neon:** create a project (Postgres 17, AWS us-east-1, next to Vercel's `iad1`) and run
+   `pnpm db:migrate` with its direct (unpooled) connection string.
+2. **Vercel:** import the GitHub repo and set **Root Directory** to `apps/web`.
+   `apps/web/vercel.json` installs pnpm 12 (the repo's version) and `engines` pins Node 24.
+3. **Environment variables** (Production and Preview):
+
+   | Variable                | Value                                                   |
+   | ----------------------- | ------------------------------------------------------- |
+   | `DATABASE_URL`          | Neon's pooled connection string (`-pooler` in the host) |
+   | `DATABASE_URL_UNPOOLED` | Neon's direct connection string, for migrations         |
+   | `LLM_MODE`              | `replay`                                                |
+
+   No `GEMINI_API_KEY`: the hosted app never calls a model. `LLM_MODE` is read at build time
+   too (the campaign page shows a "hosted demo" note), so redeploy after changing it.
+
+4. Each push to `main` deploys to production; pull requests get preview deployments.
