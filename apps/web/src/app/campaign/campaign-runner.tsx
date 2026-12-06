@@ -20,6 +20,9 @@ import {
 } from "@signalpulse/agents/agui/client";
 import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
 
+import { Activity, Play, Search, Stop } from "@/components/icons";
+import { buttonPrimary, buttonSecondary } from "@/components/ui";
+
 import { ActivityFeed } from "./activity-feed";
 import { LeadCard } from "./lead-card";
 import { MemoryPanel } from "./memory-panel";
@@ -68,9 +71,18 @@ function StatusLine({ run, elapsed }: { run: RunState; elapsed: number }) {
     case "cancelled":
       return <>Stopped. Nothing after the last finished step was saved.</>;
     case "failed":
-      return <span className="text-rose-700 dark:text-rose-300">{run.error}</span>;
+      return <span className="wrap-anywhere text-rose-700 dark:text-rose-300">{run.error}</span>;
   }
 }
+
+const STATUS_DOT: Record<RunState["status"], string> = {
+  idle: "bg-foreground/30",
+  running: "bg-sky-500",
+  awaiting_approval: "bg-amber-500",
+  done: "bg-emerald-500",
+  cancelled: "bg-foreground/30",
+  failed: "bg-rose-500",
+};
 
 export function CampaignRunner({
   defaultRequest,
@@ -180,11 +192,8 @@ export function CampaignRunner({
 
   return (
     <div className="flex flex-col gap-6">
-      <form
-        onSubmit={start}
-        className="flex flex-col gap-3 rounded-lg border border-foreground/15 p-4"
-      >
-        <label htmlFor="request" className="text-sm font-medium">
+      <form onSubmit={start} className="card flex flex-col gap-4 p-5">
+        <label htmlFor="request" className="text-sm font-semibold">
           What should the agents find?
         </label>
         <textarea
@@ -196,34 +205,37 @@ export function CampaignRunner({
           disabled={running}
           readOnly={replay}
           aria-describedby={replay ? "replay-note" : undefined}
-          className="w-full resize-y rounded-md border border-foreground/15 bg-transparent p-3 text-sm leading-6 outline-none focus:border-foreground/40 disabled:opacity-60"
+          className="w-full resize-y rounded-xl border border-line bg-foreground/[0.02] p-3.5 text-[15px] leading-7 transition outline-none focus:border-accent/50 focus:bg-transparent focus:ring-4 focus:ring-accent/10 disabled:opacity-60"
         />
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-          <label className="flex items-center gap-2 text-sm text-foreground/80">
+          <label className="flex cursor-pointer items-center gap-3 text-sm text-foreground/75">
             <input
               type="checkbox"
+              role="switch"
               checked={drill}
               onChange={(e) => setDrill(e.target.checked)}
               disabled={running || replay}
-              className="size-4 accent-foreground"
+              className="peer sr-only"
             />
-            Injection drill (also read the page with a planted prompt injection)
+            <span
+              aria-hidden="true"
+              className="relative h-5 w-9 shrink-0 rounded-full bg-foreground/15 transition peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background peer-disabled:opacity-50 after:absolute after:top-0.5 after:left-0.5 after:size-4 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"
+            />
+            Injection drill: also read the page with a planted prompt injection
           </label>
           <div className="ml-auto flex items-center gap-3">
             {running ? (
               <button
                 type="button"
                 onClick={() => stopper.current?.abort()}
-                className="rounded-md border border-foreground/20 px-4 py-2 text-sm font-medium hover:bg-foreground/5"
+                className={buttonSecondary}
               >
+                <Stop size={14} />
                 Stop
               </button>
             ) : (
-              <button
-                type="submit"
-                disabled={!request.trim()}
-                className="rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background hover:opacity-90 disabled:opacity-40"
-              >
+              <button type="submit" disabled={!request.trim()} className={buttonPrimary}>
+                <Play size={14} />
                 {reviewing ? "Start a new campaign" : "Run campaign"}
               </button>
             )}
@@ -234,15 +246,22 @@ export function CampaignRunner({
             Fixed in the hosted demo: it replays a recorded run of this request.
           </p>
         )}
-        <p className="text-sm text-foreground/60" aria-live="polite">
+        <p
+          className="flex items-center gap-2.5 rounded-xl bg-foreground/[0.03] px-3.5 py-2.5 text-sm text-foreground/70"
+          aria-live="polite"
+        >
+          <span
+            aria-hidden="true"
+            className={`size-2 shrink-0 rounded-full ${STATUS_DOT[run.status]}`}
+          />
           <StatusLine run={run} elapsed={elapsed} />
         </p>
       </form>
 
       {view?.icp && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium uppercase tracking-wider text-foreground/50">
-            ICP
+          <span className="text-xs font-medium tracking-wider text-foreground/50 uppercase">
+            Parsed ICP
           </span>
           {view.icp.map((label) => (
             <Badge key={label} tone="info">
@@ -253,33 +272,52 @@ export function CampaignRunner({
       )}
 
       {reviewing && awaiting.length > 0 && (
-        <div className="sticky top-2 z-10 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-background/95 p-3 text-sm shadow-sm backdrop-blur">
-          <span className="font-medium">Your review</span>
-          <span className="text-foreground/60">
+        <div className="sticky top-[4.5rem] z-20 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-amber-500/40 bg-surface/90 p-3 pl-4 shadow-lg shadow-amber-500/5 backdrop-blur-xl">
+          <span className="flex items-center gap-2 text-sm font-semibold">
+            <span className="size-2 rounded-full bg-amber-500" />
+            Your review
+          </span>
+          <span className="flex items-center gap-2 text-sm text-foreground/60">
+            <span className="h-1.5 w-24 overflow-hidden rounded-full bg-foreground/10">
+              <span
+                className="bg-signal block h-full rounded-full transition-all"
+                style={{ width: `${(decided / awaiting.length) * 100}%` }}
+              />
+            </span>
             {decided} of {awaiting.length} {awaiting.length === 1 ? "email" : "emails"} decided
           </span>
           <button
             type="button"
             onClick={sendDecisions}
             disabled={decided < awaiting.length}
-            className="ml-auto rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background hover:opacity-90 disabled:opacity-40"
+            className={`${buttonPrimary} ml-auto`}
           >
             Send decisions
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_23rem]">
         <section aria-labelledby="leads-heading" className="flex flex-col gap-3">
-          <h2 id="leads-heading" className="text-lg font-medium">
+          <h2 id="leads-heading" className="flex items-center gap-2 text-lg font-semibold">
             Leads
+            {leads.length > 0 && (
+              <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-xs font-medium text-foreground/60">
+                {leads.length}
+              </span>
+            )}
           </h2>
           {leads.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-foreground/15 p-6 text-sm text-foreground/50">
-              {running
-                ? "Parsing the request and searching for companies..."
-                : "Companies appear here as the prospector finds them, and fill in as each one is researched, scored and written to."}
-            </p>
+            <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-line px-6 py-14 text-center">
+              <span className="flex size-11 items-center justify-center rounded-2xl bg-accent/10 text-accent">
+                {running ? <Spinner /> : <Search size={20} />}
+              </span>
+              <p className="max-w-sm text-sm leading-6 text-foreground/55">
+                {running
+                  ? "Parsing the request and searching for companies..."
+                  : "Companies appear here as the prospector finds them, and fill in as each one is researched, scored and written to."}
+              </p>
+            </div>
           ) : (
             <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-2">
               {leads.map((lead) => {
@@ -311,7 +349,7 @@ export function CampaignRunner({
           )}
         </section>
 
-        <aside className="flex flex-col gap-6 lg:sticky lg:top-4">
+        <aside className="flex flex-col gap-4 lg:sticky lg:top-20">
           <ReviewQueue
             refreshKey={`${run.runId}:${run.status}`}
             openThread={reviewing ? run.threadId : undefined}
@@ -319,9 +357,16 @@ export function CampaignRunner({
             disabled={running}
           />
           <MemoryPanel refreshKey={`${run.runId}:${run.status}`} learned={view?.memory?.learned} />
-          <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
-            <h2 id="activity-heading" className="text-lg font-medium">
+          <section aria-labelledby="activity-heading" className="card flex flex-col gap-3 p-4">
+            <h2 id="activity-heading" className="flex items-center gap-2 text-sm font-semibold">
+              <Activity size={15} className="text-accent" />
               Activity
+              {running && (
+                <span className="relative ml-auto flex size-2">
+                  <span className="animate-signal absolute inline-flex size-full rounded-full bg-sky-500" />
+                  <span className="relative inline-flex size-2 rounded-full bg-sky-500" />
+                </span>
+              )}
             </h2>
             <ActivityFeed feed={run.feed} leads={view?.leads ?? {}} />
           </section>
@@ -329,23 +374,37 @@ export function CampaignRunner({
       </div>
 
       {view?.summary && (
-        <footer className="flex flex-wrap gap-x-4 gap-y-1 border-t border-foreground/10 pt-4 font-mono text-xs text-foreground/50">
-          <span>
+        <footer className="flex flex-wrap gap-2 border-t border-line pt-4 font-mono text-xs text-foreground/50">
+          <span className="rounded-lg bg-foreground/[0.04] px-2.5 py-1">
             {view.summary.inputTokens.toLocaleString()} in /{" "}
             {view.summary.outputTokens.toLocaleString()} out tokens
           </span>
-          {view.summary.campaignId && <span>saved as campaign {view.summary.campaignId}</span>}
+          {view.summary.campaignId && (
+            <span className="rounded-lg bg-foreground/[0.04] px-2.5 py-1">
+              saved as campaign {view.summary.campaignId}
+            </span>
+          )}
           {view.summary.traceUrl && (
-            <a href={view.summary.traceUrl} target="_blank" rel="noreferrer" className="underline">
+            <a
+              href={view.summary.traceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-lg bg-foreground/[0.04] px-2.5 py-1 hover:text-accent"
+            >
               Langfuse trace
             </a>
           )}
           {view.mailbox && (
-            <a href={view.mailbox} target="_blank" rel="noreferrer" className="underline">
+            <a
+              href={view.mailbox}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-lg bg-foreground/[0.04] px-2.5 py-1 hover:text-accent"
+            >
               Test inbox
             </a>
           )}
-          <span>thread {run.threadId}</span>
+          <span className="rounded-lg bg-foreground/[0.04] px-2.5 py-1">thread {run.threadId}</span>
         </footer>
       )}
     </div>

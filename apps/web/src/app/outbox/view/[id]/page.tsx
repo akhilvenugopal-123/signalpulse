@@ -29,7 +29,7 @@ async function SentEmail({ params }: { params: Promise<{ id: string }> }) {
   if (!email) notFound();
   const lead = email.headers?.["X-SignalPulse-Lead"];
   return (
-    <article className="flex flex-col gap-4 rounded-lg border border-foreground/10 p-5">
+    <article className="card flex flex-col gap-4 p-6">
       <h1 className="text-xl font-semibold tracking-tight">{email.subject}</h1>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         <dt className="text-foreground/50">From</dt>
@@ -49,7 +49,7 @@ async function SentEmail({ params }: { params: Promise<{ id: string }> }) {
           </>
         )}
       </dl>
-      <pre className="whitespace-pre-wrap border-t border-foreground/10 pt-4 font-sans text-sm leading-6">
+      <pre className="border-t border-line pt-4 font-sans text-sm leading-7 whitespace-pre-wrap">
         {email.text}
       </pre>
     </article>
@@ -58,16 +58,10 @@ async function SentEmail({ params }: { params: Promise<{ id: string }> }) {
 
 export default function SentEmailPage({ params }: { params: Promise<{ id: string }> }) {
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-10 sm:px-6">
-      <p className="font-mono text-xs uppercase tracking-widest text-foreground/60">
-        <Link href="/" className="hover:text-foreground">
-          SignalPulse
-        </Link>{" "}
-        /{" "}
-        <Link href="/outbox" className="hover:text-foreground">
-          Outbox
-        </Link>
-      </p>
+    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-12 sm:px-6">
+      <Link href="/outbox" className="w-fit text-sm text-foreground/60 hover:text-accent">
+        ← Back to the outbox
+      </Link>
       <Suspense fallback={<p className="text-sm text-foreground/60">Loading the email…</p>}>
         <SentEmail params={params} />
       </Suspense>

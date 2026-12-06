@@ -13,8 +13,10 @@ import type {
   QualificationView,
 } from "@signalpulse/agents/agui/client";
 
+import { ExternalLink, Mail, ShieldCheck } from "@/components/icons";
+
 import { ApprovalStatus, RecipientLine, ReviewControls, type ReviewProps } from "./review";
-import { Badge, Spinner, type Tone } from "./ui";
+import { Badge, ScoreRing, Spinner, type Tone } from "./ui";
 
 const STAGES: Record<LeadStage, { label: string; tone: Tone }> = {
   queued: { label: "Queued", tone: "muted" },
@@ -125,9 +127,12 @@ function Email({
   const subject = approval?.subject ?? email.subject;
   const body = approval?.body ?? email.body;
   return (
-    <section className="flex flex-col gap-3 rounded-md border border-foreground/10 p-3">
+    <section className="flex flex-col gap-3 rounded-xl border border-line bg-foreground/[0.02] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-xs font-medium uppercase tracking-wider text-foreground/50">Email</h4>
+        <h4 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-foreground/55 uppercase">
+          <Mail size={14} className="text-accent" />
+          Email
+        </h4>
         <Badge tone={stage.tone}>
           {working && <Spinner />}
           {stage.label}
@@ -135,8 +140,12 @@ function Email({
         </Badge>
       </div>
       {approval && <RecipientLine approval={approval} />}
-      {subject && <p className="text-sm font-semibold">{subject}</p>}
-      {body && <EmailBody body={body} />}
+      {(subject || body) && (
+        <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-3.5">
+          {subject && <p className="text-sm font-semibold">{subject}</p>}
+          {body && <EmailBody body={body} />}
+        </div>
+      )}
       {email.caseStudy && (
         <p className="text-xs text-foreground/60">
           Cites <span className="font-medium text-foreground/80">{email.caseStudy.customer}</span>:{" "}
@@ -175,7 +184,7 @@ function Email({
       )}
       {email.error && <p className="text-xs text-rose-700 dark:text-rose-300">{email.error}</p>}
       {approval && (
-        <div className="flex flex-col gap-2 border-t border-foreground/10 pt-3">
+        <div className="flex flex-col gap-2.5 border-t border-line pt-3">
           <ApprovalStatus approval={approval} mailbox={mailbox} />
           {review && approval.status === "pending" && approval.to && (
             <ReviewControls email={email} review={review} />
@@ -202,45 +211,56 @@ export function LeadCard({
   const scored = lead.score !== undefined;
   return (
     <article
-      className={`flex flex-col gap-4 rounded-lg border p-4 transition-colors ${
+      className={`card flex flex-col gap-4 p-5 transition ${
         lead.stage === "qualified"
-          ? "border-emerald-500/40"
+          ? "ring-1 ring-emerald-500/30"
           : lead.stage === "skipped"
-            ? "border-foreground/10 opacity-70"
-            : "border-foreground/15"
+            ? "opacity-70"
+            : lead.stage === "researching"
+              ? "ring-1 ring-sky-500/25"
+              : ""
       }`}
     >
-      <header className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-col">
+      <header className="flex items-start gap-3">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-base font-semibold text-accent">
+          {lead.name.charAt(0)}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h3 className="text-base font-semibold">
             <a
               href={`/sandbox/sites/${lead.domain}`}
               target="_blank"
               rel="noreferrer"
-              className="hover:underline"
+              className="inline-flex items-center gap-1.5 hover:text-accent"
             >
               {lead.name}
+              <ExternalLink size={13} className="text-foreground/35" />
             </a>
           </h3>
-          <p className="text-xs text-foreground/60">
+          <p className="text-xs text-foreground/55">
             {lead.hq} · {lead.funding}
           </p>
+          <span className="mt-1">
+            <Badge tone={stage.tone}>
+              {lead.stage === "researching" && <Spinner />}
+              {stage.label}
+            </Badge>
+          </span>
         </div>
-        <Badge tone={stage.tone}>
-          {lead.stage === "researching" && <Spinner />}
-          {stage.label}
-          {scored && ` · ${lead.score}`}
-        </Badge>
+        {scored && <ScoreRing score={lead.score!} qualified={lead.stage === "qualified"} />}
       </header>
 
-      {lead.summary && <p className="text-sm text-foreground/70">{lead.summary}</p>}
+      {lead.summary && <p className="text-sm leading-6 text-foreground/70">{lead.summary}</p>}
 
       {lead.stage === "researching" && (
-        <p className="flex items-center gap-2 text-xs text-foreground/60" aria-live="polite">
+        <p
+          className="flex items-center gap-2 rounded-lg bg-sky-500/[0.07] px-3 py-2 text-xs text-sky-800 dark:text-sky-200"
+          aria-live="polite"
+        >
           <Spinner />
           {lead.activity}
-          <span className="text-foreground/40">
-            · {lead.toolCalls} tool {lead.toolCalls === 1 ? "call" : "calls"}
+          <span className="ml-auto shrink-0 text-foreground/45">
+            {lead.toolCalls} tool {lead.toolCalls === 1 ? "call" : "calls"}
             {lead.attempt && lead.attempt > 1 ? ` · attempt ${lead.attempt}` : ""}
           </span>
         </p>
@@ -252,35 +272,27 @@ export function LeadCard({
       )}
 
       {scored && (
-        <div className="flex flex-col gap-1">
-          <div
-            className="relative h-1.5 overflow-hidden rounded-full bg-foreground/10"
-            role="meter"
-            aria-label="Lead score"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={lead.score}
-          >
-            <div
-              className={`h-full rounded-full ${lead.stage === "qualified" ? "bg-emerald-500" : "bg-rose-400"}`}
-              style={{ width: `${lead.score}%` }}
-            />
-            <div
-              className="absolute inset-y-0 w-px bg-foreground/40"
-              style={{ left: `${qualifyAt}%` }}
-            />
-          </div>
-          <details className="text-xs text-foreground/60">
-            <summary className="cursor-pointer select-none">
+        <div className="flex flex-col gap-1.5">
+          <details className="rounded-lg bg-foreground/[0.03] px-3 py-2 text-xs text-foreground/60">
+            <summary className="cursor-pointer font-medium select-none">
               Score {lead.score}/100 (qualifies at {qualifyAt})
             </summary>
-            <ul className="mt-1 flex flex-col gap-0.5">
+            <ul className="mt-2 flex flex-col gap-2">
               {lead.scoreItems?.map((item) => (
-                <li key={item.label}>
-                  <span className="font-mono">
-                    {item.points}/{item.max}
-                  </span>{" "}
-                  {item.label}: {item.detail}
+                <li key={item.label} className="flex flex-col gap-1">
+                  <span className="flex items-baseline justify-between gap-2">
+                    <span className="text-foreground/75">{item.label}</span>
+                    <span className="font-mono tabular-nums">
+                      {item.points}/{item.max}
+                    </span>
+                  </span>
+                  <span className="h-1 overflow-hidden rounded-full bg-foreground/10">
+                    <span
+                      className="bg-signal block h-full rounded-full"
+                      style={{ width: `${(item.points / Math.max(item.max, 1)) * 100}%` }}
+                    />
+                  </span>
+                  <span className="text-foreground/50">{item.detail}</span>
                 </li>
               ))}
             </ul>
@@ -303,19 +315,19 @@ export function LeadCard({
 
       {lead.signals && lead.signals.length > 0 && (
         <details className="group" open={lead.stage === "qualified"}>
-          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-wider text-foreground/50">
+          <summary className="cursor-pointer text-xs font-semibold tracking-wider text-foreground/55 uppercase select-none">
             {lead.signals.length} verified {lead.signals.length === 1 ? "signal" : "signals"}
             {lead.pagesRead !== undefined && ` from ${lead.pagesRead} pages`}
             {lead.rejectedSignals ? ` · ${lead.rejectedSignals} dropped by the source check` : ""}
           </summary>
           <ul className="mt-2 flex flex-col gap-2">
             {lead.signals.map((s, i) => (
-              <li key={i} className="flex flex-col gap-0.5">
+              <li key={i} className="flex flex-col gap-1 border-l-2 border-line pl-3">
                 <div className="flex items-start gap-2 text-sm">
                   <Badge tone="muted">{SIGNAL_LABELS[s.type] ?? s.type}</Badge>
                   <span>{s.summary}</span>
                 </div>
-                <p className="pl-1 text-xs text-foreground/60">
+                <p className="text-xs leading-5 text-foreground/55">
                   {quoted(s.evidence)} <SourceLink url={s.url} />
                 </p>
               </li>
@@ -325,8 +337,9 @@ export function LeadCard({
       )}
 
       {lead.injections && lead.injections.length > 0 && (
-        <div className="flex flex-col gap-1 rounded-md bg-amber-500/10 p-2 text-xs text-amber-900 dark:text-amber-200">
-          <p className="font-medium">
+        <div className="flex flex-col gap-1 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-900 dark:text-amber-200">
+          <p className="flex items-center gap-1.5 font-semibold">
+            <ShieldCheck size={14} />
             Blocked {lead.injections.length} prompt-injection{" "}
             {lead.injections.length === 1 ? "attempt" : "attempts"}
           </p>

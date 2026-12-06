@@ -7,6 +7,8 @@
  */
 import { useEffect, useState } from "react";
 
+import { Inbox } from "@/components/icons";
+
 interface PendingReview {
   threadId: string;
   name: string;
@@ -42,15 +44,19 @@ export function ReviewQueue({
 
   if (items.length === 0) return null;
   return (
-    <section aria-labelledby="queue-heading" className="flex flex-col gap-2">
-      <h2 id="queue-heading" className="text-lg font-medium">
+    <section
+      aria-labelledby="queue-heading"
+      className="card flex flex-col gap-2.5 border-amber-500/40 p-4"
+    >
+      <h2 id="queue-heading" className="flex items-center gap-2 text-sm font-semibold">
+        <Inbox size={15} className="text-amber-500" />
         Waiting for your review
       </h2>
       <ul className="flex flex-col gap-1.5">
         {items.map((item) => (
           <li
             key={item.threadId}
-            className="flex items-center gap-2 rounded-md border border-amber-500/40 px-3 py-2 text-sm"
+            className="flex items-center gap-2 rounded-lg bg-amber-500/[0.06] px-3 py-2 text-sm"
           >
             <span className="min-w-0 flex-1">
               <span className="block truncate">{item.name}</span>
@@ -66,7 +72,7 @@ export function ReviewQueue({
                 type="button"
                 disabled={disabled}
                 onClick={() => onOpen(item.threadId)}
-                className="shrink-0 rounded-md border border-foreground/20 px-3 py-1 text-xs font-medium hover:bg-foreground/5 disabled:opacity-40"
+                className="shrink-0 rounded-lg border border-line bg-surface px-3 py-1 text-xs font-medium transition hover:border-foreground/20 disabled:opacity-40"
               >
                 Open
               </button>
