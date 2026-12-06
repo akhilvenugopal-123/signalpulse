@@ -39,7 +39,7 @@ export interface RunState {
   events: number;
   /** What a paused run is waiting for. */
   interrupts?: Interrupt[];
-  /** When the current run started (its RUN_STARTED timestamp), for the elapsed-time display. */
+  /** When the current run started, by the browser's clock, for the elapsed-time display. */
   startedAt?: number;
 }
 
@@ -91,7 +91,9 @@ export function reduceRun(state: RunState, event: AguiEvent): RunState {
         runId: event.runId,
         feed: event.threadId === state.threadId ? state.feed : [],
         events: event.threadId === state.threadId ? state.events + 1 : 1,
-        startedAt: at,
+        // The browser's clock, not the event's: the elapsed time is counted against Date.now()
+        // in the browser, and the server's clock can differ by minutes (it showed "-3:-17").
+        startedAt: Date.now(),
       };
     case EventType.STATE_SNAPSHOT:
       return { ...next, view: event.snapshot as CampaignView };
