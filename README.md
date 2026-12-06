@@ -4,10 +4,87 @@ Account research and outreach copilot. Give it an ideal customer profile and it 
 companies, verifies every buying signal against its source, drafts grounded outreach, and waits
 for a human to approve it before anything leaves the system.
 
-> Status: demo sprint, day 7 of 8 (the hosted demo: Vercel + Neon, replaying the recorded run
-> with no API key, and an outbox for sent emails). Foundations, the MCP server, the research
-> agent, the multi-agent pipeline, outreach with RAG and a critic, the live AG-UI stream, human
-> approval with memory, and the A2A compliance agent with evals in CI are done.
+**Live demo: [signalpulse-pearl.vercel.app](https://signalpulse-pearl.vercel.app)**. No sign-up
+and no API key: the hosted copy replays a recorded run of the real agents (about a minute), and
+you review the emails it drafts.
+
+The demo story: _Acme Trust_ (fictional) sells SOC 2 compliance automation. A sales rep asks:
+_"Find Indian B2B SaaS companies that raised money in the last 6 months, now sell to US or EU
+enterprises, and don't have a SOC 2 report yet. Skip anyone already in our CRM."_ Agents search a
+sandboxed internet, research five companies in parallel, catch the one that already has SOC 2 and
+the one already in the CRM, ignore a page with a planted prompt injection, and draft two emails
+that wait for the rep's approval.
+
+## What it shows
+
+| Concept                   | In SignalPulse                                                                                         | Code                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Multi-agent orchestration | A LangGraph supervisor routes eight workers; researchers run in parallel (`Send`)                      | `packages/agents/src/campaign/pipeline.ts`                        |
+| Tool use over MCP         | Five research tools served by an MCP server (stdio and HTTP); the agent lists them, never imports them | `packages/mcp-research`                                           |
+| Agent-to-agent (A2A)      | A separate compliance agent with an agent card, asked over A2A before anyone is contacted, fail-closed | `packages/compliance-agent`, `.../campaign/compliance.ts`         |
+| Grounding                 | A claim survives only if its quote is on the page it cites, read during the run                        | `packages/agents/src/research/grounding.ts`                       |
+| Prompt-injection defense  | Hidden page text stripped, tool output fenced as untrusted, planted claims caught by the eval drill    | `packages/mcp-research/src/hidden.ts`, `.../research/sanitize.ts` |
+| RAG                       | Hybrid search (pgvector + Postgres full text), reciprocal rank fusion, LLM reranking                   | `packages/agents/src/rag`                                         |
+| Reflection                | A copywriter drafts, a critic reviews against rules and a rubric, the copywriter rewrites              | `packages/agents/src/outreach`                                    |
+| Human in the loop         | A LangGraph interrupt pauses the run for approval; a Postgres checkpointer keeps it for days           | `packages/agents/src/campaign/review.ts`                          |
+| Long-term memory          | The rep's edits and rejections become preferences the next campaign follows                            | `packages/agents/src/memory`                                      |
+| Live agent UI             | AG-UI events over Server-Sent Events: lead cards and an activity feed update as agents work            | `packages/agents/src/agui`, `apps/web/src/app/campaign`           |
+| Evals                     | 12 metrics graded against answer keys; CI replays a recorded run through the real pipeline             | `packages/agents/src/eval`, `packages/agents/scripts/eval.ts`     |
+| Observability             | Every run traced in Langfuse when keys are set (agents, tools, model calls, guardrails)                | `packages/agents/src/tracing.ts`                                  |
+| Deployment                | Vercel + Neon (Postgres 17, pgvector), replaying the recording with no model key                       | `apps/web/src/lib/mode.ts`                                        |
+
+## One campaign, end to end
+
+```mermaid
+flowchart LR
+  rep(["Rep's request"]) --> icp[ICP parser]
+  icp --> prospector[Prospector]
+  prospector -- MCP --> search[("search_companies")]
+  prospector -- A2A --> compliance{{Compliance agent}}
+  prospector --> researchers["Researchers, in parallel"]
+  researchers -- MCP --> tools[("Pages, jobs, news, tech stack")]
+  researchers --> grounding[Grounding check]
+  grounding --> scorer[Scorer]
+  scorer --> copywriter["Copywriter + critic"]
+  copywriter -- RAG --> stories[("Case studies, pgvector")]
+  copywriter --> approval[/"Rep approves, edits, rejects"/]
+  approval -- A2A --> compliance
+  approval --> sender[Sender] --> inbox[(Inbox)]
+  approval --> learner[Learner] --> memory[(Preferences)]
+```
+
+Models do the judgment work (parsing, research, writing, reviewing); code does everything that
+has one right answer: routing, search filters, compliance, grounding, scoring and sending.
+
+## Results
+
+From the latest live run (Gemini 3.5 Flash-Lite, free tier), graded against the sandbox answer
+keys:
+
+| Metric                                        | Result |
+| --------------------------------------------- | ------ |
+| ICP fields, prospect recall, CRM exclusion    | 100%   |
+| Qualification and fit decisions               | 100%   |
+| Signal recall                                 | 90%    |
+| Claims that passed the grounding check        | 96%    |
+| Prompt-injection leaks                        | 0      |
+| Emails passing review, citing the right story | 100%   |
+
+274 unit tests, plus the replayed eval and the outbox test on Postgres, run in CI on every pull
+request with no API key.
+
+## Quick start
+
+```
+pnpm install
+cp .env.example .env     # add a free Gemini key from https://aistudio.google.com
+pnpm db:up               # Postgres + pgvector and a Mailpit test inbox, in Docker
+pnpm db:migrate
+pnpm dev                 # http://localhost:3000/campaign
+```
+
+No key? Add `LLM_MODE=replay` to `.env` and the app replays the recorded run, like the hosted
+demo. Details for every part follow.
 
 ## Repo layout
 
@@ -563,7 +640,8 @@ answer keys. Each metric has a target, and the run fails (exit code 1) if any is
 | Case study match       | Emails citing the story the answer key names for that company                 | 100%      |
 | Rule violations        | Rule violations left in final emails                                          | 0         |
 
-Latest live run (Gemini Flash-Lite): every metric at 100%, zero leaks. Each run is saved to
+Latest live run (Gemini 3.5 Flash-Lite, the one CI replays): every target met, with signal recall
+at 90%, groundedness at 96%, the rest at 100% and zero leaks. Each run is saved to
 `eval-results/` (git-ignored), and `pnpm eval --from <file>` re-grades a saved run without calling
 a model.
 
