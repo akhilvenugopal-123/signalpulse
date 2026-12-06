@@ -65,6 +65,21 @@ describe("applyPatch", () => {
   });
 });
 
+describe("run clock", () => {
+  it("times the run by the browser's clock, whatever the server's says", () => {
+    // A server clock 3 minutes ahead of the browser used to show "Running · -3:-17".
+    const before = Date.now();
+    const state = reduceRun(IDLE_RUN, {
+      type: EventType.RUN_STARTED,
+      threadId: "t",
+      runId: "r",
+      timestamp: before + 180_000,
+    } as AguiEvent);
+    expect(state.startedAt).toBeGreaterThanOrEqual(before);
+    expect(state.startedAt).toBeLessThanOrEqual(Date.now());
+  });
+});
+
 describe("SSE transport", () => {
   const events = [
     { type: "RUN_STARTED", threadId: "t", runId: "r" },
