@@ -8,6 +8,11 @@ for a human to approve it before anything leaves the system.
 and no API key: the hosted copy replays a recorded run of the real agents (about a minute), and
 you review the emails it drafts.
 
+[![SignalPulse demo video: a 2.5-minute walkthrough](https://i.ytimg.com/vi/KRsfaB36ANQ/hqdefault.jpg)](https://youtu.be/KRsfaB36ANQ)
+
+**[Watch the 2.5-minute demo](https://youtu.be/KRsfaB36ANQ)**: a campaign from request to sent
+email, then the evals in CI.
+
 The demo story: _Acme Trust_ (fictional) sells SOC 2 compliance automation. A sales rep asks:
 _"Find Indian B2B SaaS companies that raised money in the last 6 months, now sell to US or EU
 enterprises, and don't have a SOC 2 report yet. Skip anyone already in our CRM."_ Agents search a

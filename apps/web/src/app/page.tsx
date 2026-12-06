@@ -16,7 +16,7 @@ const BUILD_STEPS = [
   { label: "Human approval queue and memory", done: true },
   { label: "A2A compliance agent and evals in CI", done: true },
   { label: "Deploy (Vercel + Neon) with replay mode", done: true },
-  { label: "Demo video", done: false },
+  { label: "Demo video", done: true },
 ] as const;
 
 export default function Home() {
