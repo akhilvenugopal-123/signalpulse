@@ -8,6 +8,8 @@
 import type { MemoryItem } from "@signalpulse/agents/agui/client";
 import { useEffect, useState } from "react";
 
+import { Lightbulb } from "@/components/icons";
+
 import { Badge } from "./ui";
 
 export function MemoryPanel({
@@ -50,19 +52,20 @@ export function MemoryPanel({
 
   const fresh = new Set(learned?.map((l) => l.id));
   return (
-    <section aria-labelledby="memory-heading" className="flex flex-col gap-2">
-      <h2 id="memory-heading" className="text-lg font-medium">
+    <section aria-labelledby="memory-heading" className="card flex flex-col gap-2.5 p-4">
+      <h2 id="memory-heading" className="flex items-center gap-2 text-sm font-semibold">
+        <Lightbulb size={15} className="text-accent" />
         Memory
       </h2>
-      <p className="text-xs text-foreground/60">
+      <p className="text-xs leading-5 text-foreground/55">
         Preferences learned from your edits and rejections. Every new draft follows them.
       </p>
       {error ? (
-        <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>
+        <p className="text-xs wrap-anywhere text-rose-700 dark:text-rose-300">{error}</p>
       ) : items === null ? (
         <p className="text-xs text-foreground/50">Loading...</p>
       ) : items.length === 0 ? (
-        <p className="rounded-md border border-dashed border-foreground/15 p-3 text-xs text-foreground/50">
+        <p className="rounded-xl border border-dashed border-line p-3 text-xs leading-5 text-foreground/50">
           Nothing yet. Edit or reject an email during review, and what it teaches shows up here.
         </p>
       ) : (
@@ -70,7 +73,7 @@ export function MemoryPanel({
           {items.map((item) => (
             <li
               key={item.id}
-              className="flex items-start gap-2 rounded-md bg-foreground/5 px-3 py-2 text-sm"
+              className="flex items-start gap-2 rounded-lg bg-foreground/[0.04] px-3 py-2 text-[13px] leading-5"
             >
               <span className="flex-1">
                 {fresh.has(item.id) && (

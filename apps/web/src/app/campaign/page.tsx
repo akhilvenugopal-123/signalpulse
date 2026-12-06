@@ -6,6 +6,8 @@ import { DEMO_ICP, DEMO_SELLER } from "@signalpulse/sandbox";
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { Info } from "@/components/icons";
+import { PageHeader } from "@/components/ui";
 import { REPLAY } from "@/lib/mode";
 
 import { CampaignRunner } from "./campaign-runner";
@@ -17,37 +19,33 @@ export const metadata: Metadata = {
 
 export default function CampaignPage() {
   return (
-    <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-8 px-4 py-10 sm:px-6">
-      <header className="flex flex-col gap-3">
-        <p className="font-mono text-xs uppercase tracking-widest text-foreground/60">
-          <Link href="/" className="hover:text-foreground">
-            SignalPulse
-          </Link>{" "}
-          / Campaign
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight">Run a campaign</h1>
-        <p className="max-w-3xl text-base leading-7 text-foreground/70">
+    <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-8 px-4 py-12 sm:px-6">
+      <PageHeader eyebrow="Live campaign" title="Run a campaign">
+        <p className="max-w-3xl text-base leading-7 text-foreground/65">
           You sell for {DEMO_SELLER.name}: {DEMO_SELLER.product.charAt(0).toLowerCase()}
           {DEMO_SELLER.product.slice(1)}. Describe who to find: agents search the{" "}
-          <Link href="/sandbox" className="underline underline-offset-2">
+          <Link href="/sandbox" className="text-accent underline-offset-2 hover:underline">
             sandbox internet
           </Link>
           , research each company in parallel, check every claim against its source, score the leads
           and draft an email for each one that fits. Nothing is sent: emails wait for your approval.
         </p>
         {REPLAY && (
-          <p className="max-w-3xl rounded-md border border-foreground/15 bg-foreground/[0.03] p-3 text-sm leading-6 text-foreground/80">
-            <span className="font-medium">Hosted demo.</span> This copy replays a recorded run of
-            the example request, so there&apos;s no API key here and every visitor sees the same
-            agents at work. The request is fixed, approved emails land in the{" "}
-            <Link href="/outbox" className="underline underline-offset-2">
-              outbox
-            </Link>
-            , and learning from your edits is off (it needs a live model). Run it locally to try
-            your own request.
-          </p>
+          <div className="flex max-w-3xl gap-3 rounded-2xl border border-accent/25 bg-accent/[0.06] p-4 text-sm leading-6 text-foreground/80">
+            <Info size={18} className="mt-0.5 shrink-0 text-accent" />
+            <p>
+              <span className="font-medium text-foreground">Hosted demo.</span> This copy replays a
+              recorded run of the example request, so there&apos;s no API key here and every visitor
+              sees the same agents at work. The request is fixed, approved emails land in the{" "}
+              <Link href="/outbox" className="text-accent underline-offset-2 hover:underline">
+                outbox
+              </Link>
+              , and learning from your edits is off (it needs a live model). Run it locally to try
+              your own request.
+            </p>
+          </div>
         )}
-      </header>
+      </PageHeader>
       <CampaignRunner defaultRequest={DEMO_ICP.query} replay={REPLAY} />
     </main>
   );

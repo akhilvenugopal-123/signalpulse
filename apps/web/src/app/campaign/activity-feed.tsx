@@ -16,7 +16,7 @@ function AgentTag({ agent, leads }: { agent?: string; leads: Record<string, Lead
   if (!agent || !domain) return null;
   const role = agent.startsWith("copywriter") ? "copywriter" : "researcher";
   return (
-    <span className="shrink-0 rounded bg-foreground/10 px-1 font-sans text-[10px] text-foreground/70">
+    <span className="shrink-0 rounded-md bg-foreground/[0.06] px-1.5 py-px font-sans text-[10px] text-foreground/65">
       {leads[domain]?.name ?? domain} · {role}
     </span>
   );
@@ -26,18 +26,20 @@ function Line({ item, leads }: { item: FeedItem; leads: Record<string, LeadView>
   switch (item.kind) {
     case "message":
       return (
-        <li className="rounded-md bg-foreground/5 px-3 py-2 text-sm leading-6">{item.text}</li>
+        <li className="rounded-xl rounded-tl-sm bg-accent/[0.07] px-3 py-2 text-[13px] leading-6 text-foreground/85">
+          {item.text}
+        </li>
       );
     case "step":
       return (
-        <li className="flex items-center gap-2 pt-1 text-xs font-medium text-foreground/80">
+        <li className="flex items-center gap-2 pt-1.5 text-xs font-semibold text-foreground/80">
           <StatusDot status={item.status} />
           {item.text}
         </li>
       );
     case "agent":
       return (
-        <li className="flex flex-wrap items-center gap-2 pt-1 text-xs font-medium text-foreground/80">
+        <li className="flex flex-wrap items-center gap-2 pt-1.5 text-xs font-semibold text-foreground/80">
           <StatusDot status={item.status} />
           {item.text}
           {item.detail && (
@@ -47,7 +49,7 @@ function Line({ item, leads }: { item: FeedItem; leads: Record<string, LeadView>
       );
     case "tool":
       return (
-        <li className="flex items-start gap-2 pl-4 font-mono text-[11px] leading-5 text-foreground/70">
+        <li className="ml-1 flex items-start gap-2 border-l border-line pl-3 font-mono text-[11px] leading-5 text-foreground/65">
           <span className="mt-1.5">
             <StatusDot status={item.status} />
           </span>
@@ -56,9 +58,9 @@ function Line({ item, leads }: { item: FeedItem; leads: Record<string, LeadView>
               <span className="text-foreground/90">{item.tool?.name}</span>
               <AgentTag agent={item.agent} leads={leads} />
             </span>
-            <span className="block break-words font-sans">
+            <span className="block font-sans break-words">
               {item.text}
-              {item.detail && <span className="text-foreground/50"> · {item.detail}</span>}
+              {item.detail && <span className="text-foreground/45"> · {item.detail}</span>}
             </span>
           </span>
         </li>
@@ -88,11 +90,11 @@ export function ActivityFeed({
         const el = e.currentTarget;
         following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       }}
-      className="flex max-h-[70vh] flex-col gap-1.5 overflow-y-auto pr-1 lg:max-h-[calc(100vh-8rem)]"
+      className="flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto pr-1 lg:max-h-[calc(100vh-24rem)] lg:min-h-48"
       aria-label="Agent activity"
     >
       {feed.length === 0 ? (
-        <li className="text-sm text-foreground/50">
+        <li className="rounded-xl border border-dashed border-line p-4 text-center text-sm text-foreground/50">
           The agents&apos; work shows up here as it happens.
         </li>
       ) : (

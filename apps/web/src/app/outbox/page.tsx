@@ -8,6 +8,9 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
+import { Mail } from "@/components/icons";
+import { PageHeader } from "@/components/ui";
+
 import { listSentEmails } from "@/lib/campaign-runtime";
 import { REPLAY } from "@/lib/mode";
 
@@ -27,27 +30,32 @@ async function SentEmails() {
   const emails = await listSentEmails();
   if (emails.length === 0) {
     return (
-      <p className="text-sm text-foreground/60">
+      <p className="rounded-2xl border border-dashed border-line px-6 py-12 text-center text-sm text-foreground/55">
         Nothing sent yet. Run a campaign, approve an email, and it shows up here.
       </p>
     );
   }
   return (
-    <ul className="flex flex-col divide-y divide-foreground/10 rounded-lg border border-foreground/10">
+    <ul className="card flex flex-col divide-y divide-line p-1">
       {emails.map((email) => (
         <li key={email.id}>
           <Link
             href={`/outbox/view/${email.id}`}
-            className="flex flex-col gap-1 px-4 py-3 hover:bg-foreground/[0.03]"
+            className="flex items-start gap-3 rounded-xl px-4 py-3 transition hover:bg-foreground/[0.03]"
           >
-            <span className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-              <span className="font-medium">{email.subject}</span>
-              <span className="font-mono text-xs text-foreground/50">
-                {when.format(email.sentAt)} UTC
-              </span>
+            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+              <Mail size={15} />
             </span>
-            <span className="text-xs text-foreground/60">
-              {email.fromName} → {email.toName} &lt;{email.toEmail}&gt;
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <span className="font-medium">{email.subject}</span>
+                <span className="font-mono text-xs text-foreground/50">
+                  {when.format(email.sentAt)} UTC
+                </span>
+              </span>
+              <span className="text-xs text-foreground/60">
+                {email.fromName} → {email.toName} &lt;{email.toEmail}&gt;
+              </span>
             </span>
           </Link>
         </li>
@@ -58,21 +66,14 @@ async function SentEmails() {
 
 export default function OutboxPage() {
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-4 py-10 sm:px-6">
-      <header className="flex flex-col gap-3">
-        <p className="font-mono text-xs uppercase tracking-widest text-foreground/60">
-          <Link href="/" className="hover:text-foreground">
-            SignalPulse
-          </Link>{" "}
-          / Outbox
-        </p>
-        <h1 className="text-3xl font-semibold tracking-tight">Outbox</h1>
-        <p className="text-base leading-7 text-foreground/70">
+    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-4 py-12 sm:px-6">
+      <PageHeader eyebrow="Sent emails" title="Outbox">
+        <p className="text-base leading-7 text-foreground/65">
           {REPLAY
             ? "Emails approved in the hosted demo. They go to fictional .example contacts, so nothing leaves this app."
             : "Locally, approved emails go to Mailpit (http://localhost:8025). This outbox is used by the hosted demo."}
         </p>
-      </header>
+      </PageHeader>
       <Suspense fallback={<p className="text-sm text-foreground/60">Loading the outbox…</p>}>
         <SentEmails />
       </Suspense>

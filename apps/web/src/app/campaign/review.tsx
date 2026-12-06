@@ -76,11 +76,14 @@ function describe(answer: ApprovalAnswer): string {
 }
 
 const BUTTON =
-  "rounded-md border border-foreground/20 px-3 py-1.5 text-xs font-medium hover:bg-foreground/5";
+  "rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium transition hover:border-foreground/20 hover:bg-foreground/[0.03]";
 const PRIMARY =
-  "rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background hover:opacity-90";
+  "bg-signal rounded-lg px-3 py-1.5 text-xs font-medium text-white shadow-sm shadow-accent/25 transition hover:brightness-110";
+/** Saying no: rose, so it never looks like approving. */
+const DANGER =
+  "rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm shadow-rose-600/25 transition hover:bg-rose-500";
 const FIELD =
-  "w-full rounded-md border border-foreground/15 bg-transparent p-2 text-sm outline-none focus:border-foreground/40";
+  "w-full rounded-lg border border-line bg-surface p-2.5 text-sm transition outline-none focus:border-accent/50 focus:ring-4 focus:ring-accent/10";
 
 /** Approve, edit or reject one email. Nothing is sent until every email has an answer. */
 export function ReviewControls({ email, review }: { email: EmailView; review: ReviewProps }) {
@@ -166,7 +169,7 @@ export function ReviewControls({ email, review }: { email: EmailView; review: Re
               onAnswer({ action: "reject", ...(reason.trim() && { reason: reason.trim() }) });
               setMode("choose");
             }}
-            className={PRIMARY}
+            className={DANGER}
           >
             Reject
           </button>
