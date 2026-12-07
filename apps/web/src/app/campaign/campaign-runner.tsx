@@ -272,28 +272,33 @@ export function CampaignRunner({
       )}
 
       {reviewing && awaiting.length > 0 && (
-        <div className="sticky top-[4.5rem] z-20 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-amber-500/40 bg-surface/90 p-3 pl-4 shadow-lg shadow-amber-500/5 backdrop-blur-xl">
-          <span className="flex items-center gap-2 text-sm font-semibold">
-            <span className="size-2 rounded-full bg-amber-500" />
-            Your review
-          </span>
-          <span className="flex items-center gap-2 text-sm text-foreground/60">
-            <span className="h-1.5 w-24 overflow-hidden rounded-full bg-foreground/10">
-              <span
-                className="bg-signal block h-full rounded-full transition-all"
-                style={{ width: `${(decided / awaiting.length) * 100}%` }}
-              />
+        // A strip of page background from the header to just below the bar, a little wider
+        // than the cards: they scroll out of sight under it, so their borders never run along
+        // the bar's edge. The negative margins cancel its padding in the page flow.
+        <div className="sticky top-14 z-20 -mx-3 -my-4 bg-[linear-gradient(to_bottom,var(--background)_calc(100%-1rem),transparent)] px-3 py-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-amber-500/40 bg-surface/90 p-3 pl-4 shadow-lg shadow-amber-500/5 backdrop-blur-xl">
+            <span className="flex items-center gap-2 text-sm font-semibold">
+              <span className="size-2 rounded-full bg-amber-500" />
+              Your review
             </span>
-            {decided} of {awaiting.length} {awaiting.length === 1 ? "email" : "emails"} decided
-          </span>
-          <button
-            type="button"
-            onClick={sendDecisions}
-            disabled={decided < awaiting.length}
-            className={`${buttonPrimary} ml-auto`}
-          >
-            Send decisions
-          </button>
+            <span className="flex items-center gap-2 text-sm text-foreground/60">
+              <span className="h-1.5 w-24 overflow-hidden rounded-full bg-foreground/10">
+                <span
+                  className="bg-signal block h-full rounded-full transition-all"
+                  style={{ width: `${(decided / awaiting.length) * 100}%` }}
+                />
+              </span>
+              {decided} of {awaiting.length} {awaiting.length === 1 ? "email" : "emails"} decided
+            </span>
+            <button
+              type="button"
+              onClick={sendDecisions}
+              disabled={decided < awaiting.length}
+              className={`${buttonPrimary} ml-auto`}
+            >
+              Send decisions
+            </button>
+          </div>
         </div>
       )}
 
@@ -349,7 +354,16 @@ export function CampaignRunner({
           )}
         </section>
 
-        <aside className="flex flex-col gap-4 lg:sticky lg:top-20">
+        {/* While the review bar is pinned (top 4.5rem, ~4.25rem tall), the sidebar
+            sticks below it instead of sliding underneath. Its height is capped to the
+            space left in the window, and the activity feed scrolls within what remains. */}
+        <aside
+          className={`flex flex-col gap-4 lg:sticky ${
+            reviewing && awaiting.length > 0
+              ? "lg:top-[10rem] lg:max-h-[calc(100vh-11rem)]"
+              : "lg:top-20 lg:max-h-[calc(100vh-6rem)]"
+          }`}
+        >
           <ReviewQueue
             refreshKey={`${run.runId}:${run.status}`}
             openThread={reviewing ? run.threadId : undefined}
@@ -357,7 +371,10 @@ export function CampaignRunner({
             disabled={running}
           />
           <MemoryPanel refreshKey={`${run.runId}:${run.status}`} learned={view?.memory?.learned} />
-          <section aria-labelledby="activity-heading" className="card flex flex-col gap-3 p-4">
+          <section
+            aria-labelledby="activity-heading"
+            className="card flex flex-col gap-3 p-4 lg:min-h-0"
+          >
             <h2 id="activity-heading" className="flex items-center gap-2 text-sm font-semibold">
               <Activity size={15} className="text-accent" />
               Activity

@@ -90,7 +90,7 @@ export function ActivityFeed({
         const el = e.currentTarget;
         following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       }}
-      className="flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto pr-1 lg:max-h-[calc(100vh-24rem)] lg:min-h-48"
+      className="flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto pr-1 lg:max-h-none lg:min-h-48 lg:flex-1"
       aria-label="Agent activity"
     >
       {feed.length === 0 ? (
