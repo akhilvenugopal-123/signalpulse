@@ -8,10 +8,10 @@ for a human to approve it before anything leaves the system.
 and no API key: the hosted copy replays a recorded run of the real agents (about a minute), and
 you review the emails it drafts.
 
-[![SignalPulse demo video: a 2.5-minute walkthrough](https://i.ytimg.com/vi/KRsfaB36ANQ/hqdefault.jpg)](https://youtu.be/KRsfaB36ANQ)
+[![SignalPulse demo video: a 2.5-minute walkthrough](https://i.ytimg.com/vi/DV6K36E4RNg/hqdefault.jpg)](https://youtu.be/DV6K36E4RNg)
 
-**[Watch the 2.5-minute demo](https://youtu.be/KRsfaB36ANQ)**: a campaign from request to sent
-email, then the evals in CI.
+**[Watch the 2.5-minute demo](https://youtu.be/DV6K36E4RNg)**: a campaign on the live site, from
+request to sent email, including the prompt-injection drill and the human review.
 
 The demo story: _Acme Trust_ (fictional) sells SOC 2 compliance automation. A sales rep asks:
 _"Find Indian B2B SaaS companies that raised money in the last 6 months, now sell to US or EU
